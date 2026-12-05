@@ -43,20 +43,14 @@
   </div>
 
   <script>
-  // Preload daftar suara browser agar suara bahasa Indonesia langsung siap saat klik Copy
-  if ('speechSynthesis' in window) {
-    window.speechSynthesis.getVoices();
-    window.speechSynthesis.onvoiceschanged = () => {
-      window.speechSynthesis.getVoices();
-    };
-  }
-
   function initMikroHelper() {
     const ID = 'mikro-helper-panel';
     const STORAGE_KEY = 'mikrolab_ast_custom_v1';
     const SIZE_KEY = 'mikrolab_panel_size_v2';
     const PRESET_KEY = 'mikrolab_presets_v1';
     const SOUND_KEY = 'mikrolab_sound_on_v1';
+    const AUDIO_DB_NAME = 'mikrolab_custom_audio_v1';
+    const AUDIO_STORE_NAME = 'sounds';
 
     const old = document.getElementById(ID);
     if (old) {
@@ -65,95 +59,159 @@
     }
 
     let soundEnabled = localStorage.getItem(SOUND_KEY) !== '0';
+    let audioPanelOpen = false;
+    let currentAudioEl = null;
+    let customAudioUrls = { copy: null, reset: null };
+    let customAudioNames = { copy: '', reset: '' };
 
-    // Efek suara lucu "Ngopiii... cuyyy!" (kombinasi melodi kafe ceria + intonasi manusiawi)
-    function playNgopiCuyySound() {
-      if (!soundEnabled) return;
+    function openAudioDB() {
+      return new Promise((resolve, reject) => {
+        if (!window.indexedDB) return reject(new Error('IndexedDB tidak didukung'));
+        const req = indexedDB.open(AUDIO_DB_NAME, 1);
+        req.onupgradeneeded = e => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(AUDIO_STORE_NAME)) {
+            db.createObjectStore(AUDIO_STORE_NAME);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
 
-      // 1. Lapisan efek musik ceria & kartun boing via Web Audio API
+    async function saveCustomAudioToDB(slot, file) {
+      const db = await openAudioDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(AUDIO_STORE_NAME, 'readwrite');
+        tx.objectStore(AUDIO_STORE_NAME).put({ blob: file, name: file.name }, slot);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+
+    async function deleteCustomAudioFromDB(slot) {
+      const db = await openAudioDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(AUDIO_STORE_NAME, 'readwrite');
+        tx.objectStore(AUDIO_STORE_NAME).delete(slot);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+
+    function updateAudioConfigUI() {
+      const lblCopy = document.getElementById('mh-aud-lbl-copy');
+      const lblReset = document.getElementById('mh-aud-lbl-reset');
+      const clrCopy = document.getElementById('mh-aud-clr-copy');
+      const clrReset = document.getElementById('mh-aud-clr-reset');
+      if (lblCopy) {
+        lblCopy.textContent = customAudioNames.copy
+          ? `📁 ${customAudioNames.copy}`
+          : '🌐 GitHub: copy.mp3';
+      }
+      if (lblReset) {
+        lblReset.textContent = customAudioNames.reset
+          ? `📁 ${customAudioNames.reset}`
+          : '🌐 GitHub: reset.mp3';
+      }
+      if (clrCopy) clrCopy.style.display = customAudioUrls.copy ? 'inline-block' : 'none';
+      if (clrReset) clrReset.style.display = customAudioUrls.reset ? 'inline-block' : 'none';
+    }
+
+    async function loadCustomAudiosFromDB() {
+      try {
+        const db = await openAudioDB();
+        ['copy', 'reset'].forEach(slot => {
+          const tx = db.transaction(AUDIO_STORE_NAME, 'readonly');
+          const req = tx.objectStore(AUDIO_STORE_NAME).get(slot);
+          req.onsuccess = () => {
+            const rec = req.result;
+            if (rec && rec.blob) {
+              if (customAudioUrls[slot]) URL.revokeObjectURL(customAudioUrls[slot]);
+              customAudioUrls[slot] = URL.createObjectURL(rec.blob);
+              customAudioNames[slot] = rec.name || `${slot}.mp3`;
+              updateAudioConfigUI();
+            }
+          };
+        });
+      } catch (e) {}
+    }
+
+    loadCustomAudiosFromDB();
+
+    function playFallbackTone(slot) {
       try {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (AudioCtx) {
-          if (!window._mhAudioCtx) window._mhAudioCtx = new AudioCtx();
-          const ctx = window._mhAudioCtx;
-          if (ctx.state === 'suspended') ctx.resume();
+        if (!AudioCtx) return;
+        if (!window._mhAudioCtx) window._mhAudioCtx = new AudioCtx();
+        const ctx = window._mhAudioCtx;
+        if (ctx.state === 'suspended') ctx.resume();
+        const now = ctx.currentTime;
+        const freqs = slot === 'copy' ? [523.25, 659.25, 783.99, 1046.5] : [440, 330];
+        freqs.forEach((f, i) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(f, now + i * 0.06);
+          gain.gain.setValueAtTime(0.001, now + i * 0.06);
+          gain.gain.exponentialRampToValueAtTime(0.12, now + i * 0.06 + 0.015);
+          gain.gain.exponentialRampToValueAtTime(0.0008, now + i * 0.06 + 0.22);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + i * 0.06);
+          osc.stop(now + i * 0.06 + 0.24);
+        });
+      } catch (e) {}
+    }
 
-          const now = ctx.currentTime;
-          // Nada pembuka ala lonceng kopi ceria (C5 - E5 - G5 - C6)
-          const notes = [523.25, 659.25, 783.99, 1046.50];
-          notes.forEach((freq, i) => {
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-            osc.type = i === 3 ? 'triangle' : 'sine';
-            osc.frequency.setValueAtTime(freq, now + i * 0.055);
-            gain.gain.setValueAtTime(0.001, now + i * 0.055);
-            gain.gain.exponentialRampToValueAtTime(0.11, now + i * 0.055 + 0.015);
-            gain.gain.exponentialRampToValueAtTime(0.0008, now + i * 0.055 + 0.22);
-            osc.connect(gain);
-            gain.connect(ctx.destination);
-            osc.start(now + i * 0.055);
-            osc.stop(now + i * 0.055 + 0.24);
+    function playSoundEffect(slot) {
+      if (!soundEnabled) return;
+
+      if (currentAudioEl) {
+        try {
+          currentAudioEl.pause();
+          currentAudioEl.currentTime = 0;
+        } catch (e) {}
+        currentAudioEl = null;
+      }
+
+      // 1. Jika user sudah memilih file audio langsung di browser (IndexedDB), putar file tersebut
+      if (customAudioUrls[slot]) {
+        const audio = new Audio(customAudioUrls[slot]);
+        audio.volume = 1.0;
+        currentAudioEl = audio;
+        audio.play().catch(() => playFallbackTone(slot));
+        return;
+      }
+
+      // 2. Jika belum, otomatis putar file dari repository GitHub Pages (copy.mp3 / reset.mp3, dll.)
+      const candidates = slot === 'copy'
+        ? ['./copy.mp3', './copy.m4a', './copy.ogg', './copy.wav']
+        : ['./reset.mp3', './reset.m4a', './reset.ogg', './reset.wav'];
+
+      let idx = 0;
+      const tryNextCandidate = () => {
+        if (idx >= candidates.length) {
+          playFallbackTone(slot);
+          return;
+        }
+        const url = candidates[idx++];
+        const audio = new Audio(url);
+        audio.volume = 1.0;
+        currentAudioEl = audio;
+        audio.onerror = () => {
+          tryNextCandidate();
+        };
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(err => {
+            if (err && err.name === 'NotAllowedError') return;
+            tryNextCandidate();
           });
-
-          // Efek "pop-boing!" lucu di akhir kalimat
-          const boingOsc = ctx.createOscillator();
-          const boingGain = ctx.createGain();
-          boingOsc.type = 'sine';
-          boingOsc.frequency.setValueAtTime(360, now + 0.78);
-          boingOsc.frequency.exponentialRampToValueAtTime(880, now + 0.90);
-          boingOsc.frequency.exponentialRampToValueAtTime(620, now + 1.02);
-          boingGain.gain.setValueAtTime(0.001, now + 0.78);
-          boingGain.gain.exponentialRampToValueAtTime(0.12, now + 0.81);
-          boingGain.gain.exponentialRampToValueAtTime(0.0008, now + 1.05);
-          boingOsc.connect(boingGain);
-          boingGain.connect(ctx.destination);
-          boingOsc.start(now + 0.78);
-          boingOsc.stop(now + 1.08);
         }
-      } catch (e) {}
+      };
 
-      // 2. Suara ekspresif "Ngopiii... cuyyy!" (tidak datar/kaku seperti AI standar)
-      try {
-        if ('speechSynthesis' in window) {
-          window.speechSynthesis.cancel();
-          const voices = window.speechSynthesis.getVoices() || [];
-          const idVoice =
-            voices.find(v => /id[-_]ID/i.test(v.lang) && /google/i.test(v.name)) ||
-            voices.find(v => /id[-_]ID/i.test(v.lang)) ||
-            voices.find(v => /ms[-_]MY/i.test(v.lang)) ||
-            null;
-
-          // Variasi gaya intonasi tiap klik supaya terasa hidup & jenaka
-          const styles = [
-            { p1: 1.32, r1: 0.92, p2: 1.58, r2: 1.12 },
-            { p1: 1.25, r1: 0.88, p2: 1.65, r2: 1.16 },
-            { p1: 1.38, r1: 0.96, p2: 1.50, r2: 1.08 }
-          ];
-          const st = styles[Math.floor(Math.random() * styles.length)];
-
-          const u1 = new SpeechSynthesisUtterance('Ngopiii...');
-          if (idVoice) { u1.voice = idVoice; u1.lang = idVoice.lang; }
-          else { u1.lang = 'id-ID'; }
-          u1.pitch = st.p1;
-          u1.rate = st.r1;
-          u1.volume = 1;
-
-          const u2 = new SpeechSynthesisUtterance('cuyyy!');
-          if (idVoice) { u2.voice = idVoice; u2.lang = idVoice.lang; }
-          else { u2.lang = 'id-ID'; }
-          u2.pitch = st.p2;
-          u2.rate = st.r2;
-          u2.volume = 1;
-
-          u1.onend = () => {
-            setTimeout(() => {
-              try { window.speechSynthesis.speak(u2); } catch (err) {}
-            }, 45);
-          };
-
-          window.speechSynthesis.speak(u1);
-        }
-      } catch (e) {}
+      tryNextCandidate();
     }
 
     const MONTHS_ID = [
@@ -277,7 +335,6 @@
 
     const LPF_OPTS = ['Negatif', '0-1/LPF (Positif 1+)', '2-9/LPF (Positif 2+)', '10-25/LPF (Positif 3+)', '>25/LPF (Positif 4+)'];
     const OIF_OPTS = ['Negatif', '0-1/OIF (Positif 1+)', '2-5/OIF (Positif 2+)', '6-30/OIF (Positif 3+)', '>30/OIF (Positif 4+)'];
-    // Ditambahkan pilihan Tetracoccus sesuai permintaan
     const COCCUS_MORPHS = ['Diplococcus', 'Diplococcus lancet', 'Tetracoccus', 'Bergerombol', 'Berantai'];
 
     const GRAM_ITEMS = [
@@ -393,7 +450,6 @@
       });
     }
 
-    // 1. Daftar Warna CHROMagar Orientation (terpisah dari nama bakteri)
     const CHROM_COLOR_OPTS = [
       {
         val: 'Pink tua hingga kemerahan',
@@ -461,9 +517,7 @@
       { val: 'Cream transparan kehijauan', hint: '', suggest: [] }
     ];
 
-    // 2. Daftar Nama Bakteri / Jamur Dicurigai (Spesies maupun sp. / spp.)
     const SUSPECT_BACTERIA_OPTS = [
-      // Kelompok Biru Metalik (KES)
       'Klebsiella pneumoniae',
       'Klebsiella oxytoca',
       'Klebsiella sp.',
@@ -475,7 +529,6 @@
       'Serratia marcescens',
       'Serratia sp.',
       'Serratia spp.',
-      // Enterobacterales lainnya
       'Escherichia coli',
       'Escherichia sp.',
       'Citrobacter freundii',
@@ -494,7 +547,6 @@
       'Salmonella spp.',
       'Shigella sp.',
       'Shigella spp.',
-      // Non-Fermenter & Gram Negatif lainnya
       'Pseudomonas aeruginosa',
       'Pseudomonas sp.',
       'Pseudomonas spp.',
@@ -509,7 +561,6 @@
       'Moraxella sp.',
       'Haemophilus influenzae',
       'Haemophilus sp.',
-      // Gram Positif
       'Staphylococcus aureus',
       'Staphylococcus epidermidis',
       'Staphylococcus saprophyticus',
@@ -530,7 +581,6 @@
       'Corynebacterium spp.',
       'Bacillus sp.',
       'Bacillus spp.',
-      // Yeast / Jamur
       'Candida albicans',
       'Candida tropicalis',
       'Candida glabrata',
@@ -1311,7 +1361,6 @@
       return out;
     }
 
-    // Format tata nama bakteri: genus & spesies miring, sedangkan sp. / spp. / singkatan (MRSA, ESBL) tetap tegak
     const UPRIGHT_WORDS = new Set([
       'sp', 'spp', 'dan', 'atau', 'suspek', 'suspect', 'subsp', 'var',
       'serovar', 'biovar', 'group', 'grup', 'non', 'tipe', 'type', 'dengan'
@@ -1697,7 +1746,6 @@
       } catch (e) {}
     }
 
-    // Baca parameter URL dari Action AppSheet (opsional)
     const params = new URLSearchParams(window.location.search);
     const pTab = (params.get('tab') || '').toLowerCase();
     if (['kultur', 'gram', 'ast'].includes(pTab)) {
@@ -1785,6 +1833,8 @@
         #${ID} .mh-hdr-btns button { background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.22); color: #fff; border-radius: 5px; padding: 2px 7px; cursor: pointer; font-weight: 700; font-size: 11px; transition: background 0.15s; }
         #${ID} .mh-hdr-btns button:hover { background: rgba(255,255,255,0.36); }
         #${ID} .mh-hdr-btns button.sz-act { background: rgba(255,255,255,0.38); border-color: #fff; }
+        #${ID} .mh-aud-drawer { display: none; background: #f0fdfa; border-bottom: 1.5px solid #5eead4; padding: 7px 12px; gap: 10px; flex-wrap: wrap; align-items: center; justify-content: space-between; font-size: 11px; color: #0f172a; flex-shrink: 0; }
+        #${ID} .mh-aud-slot { display: flex; align-items: center; gap: 5px; background: #ffffff; border: 1px solid #99f6e4; border-radius: 7px; padding: 4px 8px; flex: 1; min-width: 240px; }
         #${ID} .mh-workspace { display: flex; flex: 1; min-height: 0; overflow: hidden; background: #ffffff; }
         #${ID} .mh-left-pane { display: flex; flex-direction: column; min-width: 220px; max-width: 68%; background: #f8fafc; padding: 8px 10px; border-right: 1px solid #cbd5e1; }
         #${ID} .mh-left-hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; font-weight: 700; font-size: 11.5px; color: #0f766e; flex-shrink: 0; }
@@ -1938,12 +1988,31 @@
           <span class="mh-hdr-badge">CLSI M100 2026</span>
         </div>
         <div class="mh-hdr-btns">
-          <button id="mh-snd-tog" title="Aktif / matikan efek suara Ngopi Cuyy saat Copy">${soundEnabled ? '🔊' : '🔇'}</button>
+          <button id="mh-snd-cfg" title="Atur / Pilih File Sound Efek Copy & Reset">🎵 Audio</button>
+          <button id="mh-snd-tog" title="Aktif / matikan efek suara">${soundEnabled ? '🔊' : '🔇'}</button>
           <button id="mh-sz-s" data-sz="680" title="Ukuran Kecil (680px)">S</button>
           <button id="mh-sz-m" data-sz="940" title="Ukuran Sedang (940px)">M</button>
           <button id="mh-sz-l" data-sz="1160" title="Ukuran Lebar (1160px)">L</button>
           <button id="mh-min" title="Minimize">_</button>
           <button id="mh-close" title="Tutup">✕</button>
+        </div>
+      </div>
+      <div class="mh-aud-drawer" id="mh-aud-drawer">
+        <div class="mh-aud-slot">
+          <strong style="color:#0f766e;white-space:nowrap;">📋 Copy:</strong>
+          <span id="mh-aud-lbl-copy" style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#334155;">🌐 GitHub: copy.mp3</span>
+          <input type="file" id="mh-aud-inp-copy" accept="audio/*" style="display:none;">
+          <button type="button" class="mh-btn-sm" id="mh-aud-pick-copy" style="padding:2px 6px;font-size:10px;">📂 File 1</button>
+          <button type="button" class="mh-btn-sm" id="mh-aud-test-copy" style="background:#0284c7;padding:2px 6px;font-size:10px;" title="Tes suara Copy">▶</button>
+          <button type="button" class="mh-btn-del" id="mh-aud-clr-copy" style="display:none;padding:2px 5px;font-size:10px;" title="Gunakan default GitHub">✕</button>
+        </div>
+        <div class="mh-aud-slot">
+          <strong style="color:#b91c1c;white-space:nowrap;">🔄 Reset:</strong>
+          <span id="mh-aud-lbl-reset" style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#334155;">🌐 GitHub: reset.mp3</span>
+          <input type="file" id="mh-aud-inp-reset" accept="audio/*" style="display:none;">
+          <button type="button" class="mh-btn-sm" id="mh-aud-pick-reset" style="padding:2px 6px;font-size:10px;">📂 File 2</button>
+          <button type="button" class="mh-btn-sm" id="mh-aud-test-reset" style="background:#0284c7;padding:2px 6px;font-size:10px;" title="Tes suara Reset">▶</button>
+          <button type="button" class="mh-btn-del" id="mh-aud-clr-reset" style="display:none;padding:2px 5px;font-size:10px;" title="Gunakan default GitHub">✕</button>
         </div>
       </div>
       <div class="mh-workspace" id="mh-workspace">
@@ -1970,6 +2039,7 @@
     `;
 
     document.body.appendChild(wrap);
+    updateAudioConfigUI();
 
     ['keydown', 'keyup', 'keypress'].forEach(evName => {
       wrap.addEventListener(evName, e => { e.stopPropagation(); }, false);
@@ -1981,14 +2051,67 @@
         soundEnabled = !soundEnabled;
         try { localStorage.setItem(SOUND_KEY, soundEnabled ? '1' : '0'); } catch (e) {}
         sndBtn.textContent = soundEnabled ? '🔊' : '🔇';
-        if (soundEnabled) {
-          playNgopiCuyySound();
-          showToast('🔊 Suara Ngopi Cuyy aktif!');
-        } else {
-          showToast('🔇 Suara dimatikan');
-        }
+        showToast(soundEnabled ? '🔊 Efek suara aktif' : '🔇 Efek suara dimatikan');
       };
     }
+
+    const sndCfgBtn = document.getElementById('mh-snd-cfg');
+    const audDrawer = document.getElementById('mh-aud-drawer');
+    if (sndCfgBtn && audDrawer) {
+      sndCfgBtn.onclick = () => {
+        audioPanelOpen = !audioPanelOpen;
+        audDrawer.style.display = audioPanelOpen ? 'flex' : 'none';
+        sndCfgBtn.classList.toggle('sz-act', audioPanelOpen);
+      };
+    }
+
+    ['copy', 'reset'].forEach(slot => {
+      const pickBtn = document.getElementById(`mh-aud-pick-${slot}`);
+      const fileInp = document.getElementById(`mh-aud-inp-${slot}`);
+      const testBtn = document.getElementById(`mh-aud-test-${slot}`);
+      const clrBtn = document.getElementById(`mh-aud-clr-${slot}`);
+
+      if (pickBtn && fileInp) {
+        pickBtn.onclick = () => fileInp.click();
+        fileInp.onchange = async e => {
+          const f = e.target.files && e.target.files[0];
+          if (!f) return;
+          try {
+            await saveCustomAudioToDB(slot, f);
+            if (customAudioUrls[slot]) URL.revokeObjectURL(customAudioUrls[slot]);
+            customAudioUrls[slot] = URL.createObjectURL(f);
+            customAudioNames[slot] = f.name;
+            updateAudioConfigUI();
+            soundEnabled = true;
+            if (sndBtn) sndBtn.textContent = '🔊';
+            playSoundEffect(slot);
+            showToast(`🎵 Audio ${slot.toUpperCase()} tersimpan: ${f.name}`);
+          } catch (err) {
+            showToast('Gagal menyimpan file audio di browser', false);
+          }
+          fileInp.value = '';
+        };
+      }
+
+      if (testBtn) {
+        testBtn.onclick = () => {
+          soundEnabled = true;
+          if (sndBtn) sndBtn.textContent = '🔊';
+          playSoundEffect(slot);
+        };
+      }
+
+      if (clrBtn) {
+        clrBtn.onclick = async () => {
+          try { await deleteCustomAudioFromDB(slot); } catch (e) {}
+          if (customAudioUrls[slot]) URL.revokeObjectURL(customAudioUrls[slot]);
+          customAudioUrls[slot] = null;
+          customAudioNames[slot] = '';
+          updateAudioConfigUI();
+          showToast(`🌐 Kembali ke file GitHub (${slot}.mp3)`);
+        };
+      }
+    });
 
     let lastSyncW = 0;
     let syncRaf = null;
@@ -2238,19 +2361,20 @@
       document.getElementById('mh-copy').onclick = () => {
         const txt = buildOutput();
         if (!txt) { showToast('Belum ada data untuk disalin', false); return; }
-        playNgopiCuyySound();
+        playSoundEffect('copy');
         copyTextSafe(txt, () => {
           const copyBtn = document.getElementById('mh-copy');
           if (copyBtn) {
             const orig = copyBtn.innerHTML;
-            copyBtn.innerHTML = '☕ Tersalin!';
+            copyBtn.innerHTML = '✅ Tersalin!';
             setTimeout(() => { if (copyBtn && document.body.contains(copyBtn)) copyBtn.innerHTML = orig; }, 1400);
           }
-          showToast('☕ Hasil disalin! Ngopi cuyy~');
+          showToast('📋 Hasil berhasil disalin!');
         });
       };
 
       document.getElementById('mh-reset').onclick = () => {
+        playSoundEffect('reset');
         safeBlurInside(wrap);
         if (activeTab === 'kultur') {
           kulturState = { BAP: [], MC: [] };
@@ -3104,7 +3228,6 @@
           };
         });
 
-        // --- Dropdown 1: Warna CHROMagar Orientation ---
         const chromInp = document.getElementById('ast-chrom-txt');
         const chromDd = document.getElementById('ast-chrom-dd');
         const chromDdBtn = document.getElementById('ast-chrom-dd-btn');
@@ -3256,7 +3379,6 @@
           };
         }
 
-        // --- Dropdown 2: Suspek / Nama Bakteri Dicurigai (Spesies & sp./spp. huruf miring) ---
         const suspectInp = document.getElementById('ast-suspect-txt');
         const suspectDd = document.getElementById('ast-suspect-dd');
         const suspectDdBtn = document.getElementById('ast-suspect-dd-btn');
