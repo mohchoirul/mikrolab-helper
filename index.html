@@ -43,16 +43,117 @@
   </div>
 
   <script>
+  // Preload daftar suara browser agar suara bahasa Indonesia langsung siap saat klik Copy
+  if ('speechSynthesis' in window) {
+    window.speechSynthesis.getVoices();
+    window.speechSynthesis.onvoiceschanged = () => {
+      window.speechSynthesis.getVoices();
+    };
+  }
+
   function initMikroHelper() {
     const ID = 'mikro-helper-panel';
     const STORAGE_KEY = 'mikrolab_ast_custom_v1';
     const SIZE_KEY = 'mikrolab_panel_size_v2';
     const PRESET_KEY = 'mikrolab_presets_v1';
+    const SOUND_KEY = 'mikrolab_sound_on_v1';
 
     const old = document.getElementById(ID);
     if (old) {
       if (old._cleanup) old._cleanup();
       old.remove();
+    }
+
+    let soundEnabled = localStorage.getItem(SOUND_KEY) !== '0';
+
+    // Efek suara lucu "Ngopiii... cuyyy!" (kombinasi melodi kafe ceria + intonasi manusiawi)
+    function playNgopiCuyySound() {
+      if (!soundEnabled) return;
+
+      // 1. Lapisan efek musik ceria & kartun boing via Web Audio API
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          if (!window._mhAudioCtx) window._mhAudioCtx = new AudioCtx();
+          const ctx = window._mhAudioCtx;
+          if (ctx.state === 'suspended') ctx.resume();
+
+          const now = ctx.currentTime;
+          // Nada pembuka ala lonceng kopi ceria (C5 - E5 - G5 - C6)
+          const notes = [523.25, 659.25, 783.99, 1046.50];
+          notes.forEach((freq, i) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = i === 3 ? 'triangle' : 'sine';
+            osc.frequency.setValueAtTime(freq, now + i * 0.055);
+            gain.gain.setValueAtTime(0.001, now + i * 0.055);
+            gain.gain.exponentialRampToValueAtTime(0.11, now + i * 0.055 + 0.015);
+            gain.gain.exponentialRampToValueAtTime(0.0008, now + i * 0.055 + 0.22);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now + i * 0.055);
+            osc.stop(now + i * 0.055 + 0.24);
+          });
+
+          // Efek "pop-boing!" lucu di akhir kalimat
+          const boingOsc = ctx.createOscillator();
+          const boingGain = ctx.createGain();
+          boingOsc.type = 'sine';
+          boingOsc.frequency.setValueAtTime(360, now + 0.78);
+          boingOsc.frequency.exponentialRampToValueAtTime(880, now + 0.90);
+          boingOsc.frequency.exponentialRampToValueAtTime(620, now + 1.02);
+          boingGain.gain.setValueAtTime(0.001, now + 0.78);
+          boingGain.gain.exponentialRampToValueAtTime(0.12, now + 0.81);
+          boingGain.gain.exponentialRampToValueAtTime(0.0008, now + 1.05);
+          boingOsc.connect(boingGain);
+          boingGain.connect(ctx.destination);
+          boingOsc.start(now + 0.78);
+          boingOsc.stop(now + 1.08);
+        }
+      } catch (e) {}
+
+      // 2. Suara ekspresif "Ngopiii... cuyyy!" (tidak datar/kaku seperti AI standar)
+      try {
+        if ('speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+          const voices = window.speechSynthesis.getVoices() || [];
+          const idVoice =
+            voices.find(v => /id[-_]ID/i.test(v.lang) && /google/i.test(v.name)) ||
+            voices.find(v => /id[-_]ID/i.test(v.lang)) ||
+            voices.find(v => /ms[-_]MY/i.test(v.lang)) ||
+            null;
+
+          // Variasi gaya intonasi tiap klik supaya terasa hidup & jenaka
+          const styles = [
+            { p1: 1.32, r1: 0.92, p2: 1.58, r2: 1.12 },
+            { p1: 1.25, r1: 0.88, p2: 1.65, r2: 1.16 },
+            { p1: 1.38, r1: 0.96, p2: 1.50, r2: 1.08 }
+          ];
+          const st = styles[Math.floor(Math.random() * styles.length)];
+
+          const u1 = new SpeechSynthesisUtterance('Ngopiii...');
+          if (idVoice) { u1.voice = idVoice; u1.lang = idVoice.lang; }
+          else { u1.lang = 'id-ID'; }
+          u1.pitch = st.p1;
+          u1.rate = st.r1;
+          u1.volume = 1;
+
+          const u2 = new SpeechSynthesisUtterance('cuyyy!');
+          if (idVoice) { u2.voice = idVoice; u2.lang = idVoice.lang; }
+          else { u2.lang = 'id-ID'; }
+          u2.pitch = st.p2;
+          u2.rate = st.r2;
+          u2.volume = 1;
+
+          u1.onend = () => {
+            setTimeout(() => {
+              try { window.speechSynthesis.speak(u2); } catch (err) {}
+            }, 45);
+          };
+
+          window.speechSynthesis.speak(u1);
+        }
+      } catch (e) {}
     }
 
     const MONTHS_ID = [
@@ -176,7 +277,8 @@
 
     const LPF_OPTS = ['Negatif', '0-1/LPF (Positif 1+)', '2-9/LPF (Positif 2+)', '10-25/LPF (Positif 3+)', '>25/LPF (Positif 4+)'];
     const OIF_OPTS = ['Negatif', '0-1/OIF (Positif 1+)', '2-5/OIF (Positif 2+)', '6-30/OIF (Positif 3+)', '>30/OIF (Positif 4+)'];
-    const COCCUS_MORPHS = ['Diplococcus', 'Diplococcus lancet', 'Bergerombol', 'Berantai'];
+    // Ditambahkan pilihan Tetracoccus sesuai permintaan
+    const COCCUS_MORPHS = ['Diplococcus', 'Diplococcus lancet', 'Tetracoccus', 'Bergerombol', 'Berantai'];
 
     const GRAM_ITEMS = [
       { key: 'PMN', label: 'PMN', unit: 'LPF', opts: LPF_OPTS },
@@ -291,25 +393,151 @@
       });
     }
 
-    const CHROM_CHIPS = [
-      { val: 'Pink tua hingga kemerahan (Escherichia coli)', html: 'Pink tua hingga kemerahan (<i>Escherichia coli</i>)' },
-      { val: 'Halo cokelat (Proteus)', html: 'Halo cokelat (<i>Proteus</i>)' },
-      { val: 'Emas, opaq, kecil (Staphylococcus aureus)', html: 'Emas, opaq, kecil (<i>Staphylococcus aureus</i>)' },
-      { val: 'Biru toska / turquoise (Enterococcus)', html: 'Biru toska / turquoise (<i>Enterococcus</i>)' },
-      { val: 'Biru metalik (Klebsiella, Enterobacter, Serratia)', html: 'Biru metalik (<i>Klebsiella, Enterobacter, Serratia</i>)' },
-      { val: 'Biru metalik dengan halo merah (Citrobacter)', html: 'Biru metalik dengan halo merah (<i>Citrobacter</i>)' },
-      { val: 'Pink, opaq, kecil (Staphylococcus saprophyticus)', html: 'Pink, opaq, kecil (<i>Staphylococcus saprophyticus</i>)' },
-      { val: 'Tidak berwarna (Candida albicans)', html: 'Tidak berwarna (<i>Candida albicans</i>)' },
-      { val: 'Biru muda (Streptococcus agalactiae)', html: 'Biru muda (<i>Streptococcus agalactiae</i>)' },
-      { val: 'Transparan, krem hingga biru (Pseudomonas aeruginosa)', html: 'Transparan, krem hingga biru (<i>Pseudomonas aeruginosa</i>)' },
-      { val: 'Pink samar', html: 'Pink samar' },
-      { val: 'Pink / Merah muda', html: 'Pink / Merah muda' },
-      { val: 'Biru / Hijau kebiruan', html: 'Biru / Hijau kebiruan' },
-      { val: 'Ungu / Metallic', html: 'Ungu / Metallic' },
-      { val: 'Kuning / Krem', html: 'Kuning / Krem' },
-      { val: 'Putih / Susu', html: 'Putih / Susu' },
-      { val: 'Cream transparan kehijauan', html: 'Cream transparan kehijauan' },
-      { val: 'Bening / Tak berwarna', html: 'Bening / Tak berwarna' }
+    // 1. Daftar Warna CHROMagar Orientation (terpisah dari nama bakteri)
+    const CHROM_COLOR_OPTS = [
+      {
+        val: 'Pink tua hingga kemerahan',
+        hint: 'E. coli',
+        suggest: ['Escherichia coli', 'Escherichia sp.']
+      },
+      {
+        val: 'Biru metalik',
+        hint: 'Klebsiella / Enterobacter / Serratia',
+        suggest: [
+          'Klebsiella pneumoniae', 'Klebsiella oxytoca', 'Klebsiella sp.', 'Klebsiella spp.',
+          'Enterobacter cloacae', 'Enterobacter aerogenes', 'Enterobacter sp.', 'Enterobacter spp.',
+          'Serratia marcescens', 'Serratia sp.', 'Serratia spp.'
+        ]
+      },
+      {
+        val: 'Biru metalik dengan halo merah',
+        hint: 'Citrobacter',
+        suggest: ['Citrobacter freundii', 'Citrobacter koseri', 'Citrobacter sp.', 'Citrobacter spp.']
+      },
+      {
+        val: 'Biru toska / turquoise',
+        hint: 'Enterococcus',
+        suggest: ['Enterococcus faecalis', 'Enterococcus faecium', 'Enterococcus sp.', 'Enterococcus spp.']
+      },
+      {
+        val: 'Biru muda',
+        hint: 'S. agalactiae',
+        suggest: ['Streptococcus agalactiae', 'Streptococcus sp.', 'Streptococcus spp.']
+      },
+      {
+        val: 'Halo cokelat',
+        hint: 'Proteus / Morganella / Providencia',
+        suggest: [
+          'Proteus mirabilis', 'Proteus vulgaris', 'Proteus sp.', 'Proteus spp.',
+          'Morganella morganii', 'Morganella sp.', 'Providencia stuartii', 'Providencia sp.'
+        ]
+      },
+      {
+        val: 'Emas, opaq, kecil',
+        hint: 'S. aureus',
+        suggest: ['Staphylococcus aureus', 'Staphylococcus sp.', 'Staphylococcus spp.']
+      },
+      {
+        val: 'Pink, opaq, kecil',
+        hint: 'S. saprophyticus',
+        suggest: ['Staphylococcus saprophyticus', 'Staphylococcus epidermidis', 'Staphylococcus sp.', 'Staphylococcus spp.']
+      },
+      {
+        val: 'Transparan, krem hingga biru',
+        hint: 'P. aeruginosa',
+        suggest: ['Pseudomonas aeruginosa', 'Pseudomonas sp.', 'Pseudomonas spp.']
+      },
+      {
+        val: 'Tidak berwarna / Bening',
+        hint: 'Candida / NLF',
+        suggest: ['Candida albicans', 'Candida tropicalis', 'Candida glabrata', 'Candida sp.', 'Candida spp.', 'Acinetobacter baumannii', 'Acinetobacter sp.', 'Acinetobacter spp.']
+      },
+      { val: 'Pink samar', hint: '', suggest: [] },
+      { val: 'Pink / Merah muda', hint: '', suggest: [] },
+      { val: 'Biru / Hijau kebiruan', hint: '', suggest: [] },
+      { val: 'Ungu / Metallic', hint: '', suggest: [] },
+      { val: 'Kuning / Krem', hint: '', suggest: [] },
+      { val: 'Putih / Susu', hint: '', suggest: [] },
+      { val: 'Cream transparan kehijauan', hint: '', suggest: [] }
+    ];
+
+    // 2. Daftar Nama Bakteri / Jamur Dicurigai (Spesies maupun sp. / spp.)
+    const SUSPECT_BACTERIA_OPTS = [
+      // Kelompok Biru Metalik (KES)
+      'Klebsiella pneumoniae',
+      'Klebsiella oxytoca',
+      'Klebsiella sp.',
+      'Klebsiella spp.',
+      'Enterobacter cloacae',
+      'Enterobacter aerogenes',
+      'Enterobacter sp.',
+      'Enterobacter spp.',
+      'Serratia marcescens',
+      'Serratia sp.',
+      'Serratia spp.',
+      // Enterobacterales lainnya
+      'Escherichia coli',
+      'Escherichia sp.',
+      'Citrobacter freundii',
+      'Citrobacter koseri',
+      'Citrobacter sp.',
+      'Citrobacter spp.',
+      'Proteus mirabilis',
+      'Proteus vulgaris',
+      'Proteus sp.',
+      'Proteus spp.',
+      'Morganella morganii',
+      'Morganella sp.',
+      'Providencia stuartii',
+      'Providencia sp.',
+      'Salmonella sp.',
+      'Salmonella spp.',
+      'Shigella sp.',
+      'Shigella spp.',
+      // Non-Fermenter & Gram Negatif lainnya
+      'Pseudomonas aeruginosa',
+      'Pseudomonas sp.',
+      'Pseudomonas spp.',
+      'Acinetobacter baumannii',
+      'Acinetobacter sp.',
+      'Acinetobacter spp.',
+      'Stenotrophomonas maltophilia',
+      'Burkholderia cepacia',
+      'Aeromonas hydrophila',
+      'Aeromonas sp.',
+      'Moraxella catarrhalis',
+      'Moraxella sp.',
+      'Haemophilus influenzae',
+      'Haemophilus sp.',
+      // Gram Positif
+      'Staphylococcus aureus',
+      'Staphylococcus epidermidis',
+      'Staphylococcus saprophyticus',
+      'Staphylococcus haemolyticus',
+      'Staphylococcus sp.',
+      'Staphylococcus spp.',
+      'Enterococcus faecalis',
+      'Enterococcus faecium',
+      'Enterococcus sp.',
+      'Enterococcus spp.',
+      'Streptococcus pneumoniae',
+      'Streptococcus pyogenes',
+      'Streptococcus agalactiae',
+      'Streptococcus sp.',
+      'Streptococcus spp.',
+      'Corynebacterium diphtheriae',
+      'Corynebacterium sp.',
+      'Corynebacterium spp.',
+      'Bacillus sp.',
+      'Bacillus spp.',
+      // Yeast / Jamur
+      'Candida albicans',
+      'Candida tropicalis',
+      'Candida glabrata',
+      'Candida krusei',
+      'Candida parapsilosis',
+      'Candida sp.',
+      'Candida spp.'
     ];
 
     const ISOLATE_CHIPS = ['BAP K1', 'BAP K2', 'BAP K3', 'MC K1', 'MC K2', 'SDA K1'];
@@ -556,9 +784,13 @@
     let astMixOrg2 = 'Streptococcus pyogenes / agalactiae';
     let astIsolate = 'BAP K1';
     let astChrom = '';
+    let astSuspect = '';
     let chromDdOpen = false;
     let chromFilterActive = false;
     let chromHiIdx = -1;
+    let suspectDdOpen = false;
+    let suspectFilterActive = false;
+    let suspectHiIdx = -1;
     let astSearch = '';
     let astValues = {};
     let astMixValues = {};
@@ -632,6 +864,7 @@
             astMixOrg2,
             astIsolate,
             astChrom,
+            astSuspect,
             mixData: cloneObj(ensureMixStore())
           };
         }
@@ -640,6 +873,7 @@
           astOrg,
           astIsolate,
           astChrom,
+          astSuspect,
           singleData: cloneObj(astValues[astOrg] || {})
         };
       }
@@ -686,8 +920,11 @@
         astSearch = '';
         chromDdOpen = false;
         chromFilterActive = false;
+        suspectDdOpen = false;
+        suspectFilterActive = false;
         astIsolate = snap.astIsolate !== undefined ? snap.astIsolate : '';
         astChrom = snap.astChrom !== undefined ? snap.astChrom : '';
+        astSuspect = snap.astSuspect !== undefined ? snap.astSuspect : '';
         if (snap.astMode === 'mix') {
           astMode = 'mix';
           if (snap.astMixOrg1 && AST_DATA[snap.astMixOrg1]) astMixOrg1 = snap.astMixOrg1;
@@ -1074,17 +1311,32 @@
       return out;
     }
 
-    const TAXA_ITALIC = [
-      'Escherichia coli', 'Staphylococcus aureus', 'Staphylococcus saprophyticus',
-      'Candida albicans', 'Streptococcus agalactiae', 'Pseudomonas aeruginosa',
-      'Klebsiella', 'Enterobacter', 'Serratia', 'Enterococcus', 'Citrobacter', 'Proteus'
-    ];
+    // Format tata nama bakteri: genus & spesies miring, sedangkan sp. / spp. / singkatan (MRSA, ESBL) tetap tegak
+    const UPRIGHT_WORDS = new Set([
+      'sp', 'spp', 'dan', 'atau', 'suspek', 'suspect', 'subsp', 'var',
+      'serovar', 'biovar', 'group', 'grup', 'non', 'tipe', 'type', 'dengan'
+    ]);
 
-    function formatChromOutput(raw) {
+    function formatTaxaItalic(raw) {
       const s = toSentenceCase(raw);
       if (!s) return '';
-      const re = new RegExp(`\\b(${TAXA_ITALIC.join('|')})\\b`, 'g');
-      return s.replace(re, m => toUnicodeItalic(m));
+      return s.replace(/[A-Za-z]+(?:\.)?/g, token => {
+        const bare = token.replace(/\.$/, '');
+        const low = bare.toLowerCase();
+        if (UPRIGHT_WORDS.has(low)) return token;
+        if (bare.length >= 2 && bare === bare.toUpperCase()) return token;
+        return toUnicodeItalic(token);
+      });
+    }
+
+    function formatTaxaHtml(raw) {
+      return escHtml(raw).replace(/[A-Za-z]+(?:\.)?/g, token => {
+        const bare = token.replace(/\.$/, '');
+        const low = bare.toLowerCase();
+        if (UPRIGHT_WORDS.has(low)) return token;
+        if (bare.length >= 2 && bare === bare.toUpperCase()) return token;
+        return `<i>${token}</i>`;
+      });
     }
 
     function formatKetNote(raw) {
@@ -1216,6 +1468,17 @@
       return padToEm(leftPart, colRes) + res;
     }
 
+    function appendChromAndSuspectLines(lines, chromClean, suspectClean) {
+      if (chromClean && suspectClean) {
+        lines.push(`${padToEm('Chrom', 4.3)}: ${toSentenceCase(chromClean)}`);
+        lines.push(`${padToEm('Suspek', 4.3)}: ${formatTaxaItalic(suspectClean)}`);
+      } else if (chromClean) {
+        lines.push(`Chrom : ${toSentenceCase(chromClean)}`);
+      } else if (suspectClean) {
+        lines.push(`Suspek : ${formatTaxaItalic(suspectClean)}`);
+      }
+    }
+
     function buildOutput() {
       if (activeTab === 'kultur') {
         const blocks = [];
@@ -1313,10 +1576,11 @@
         if (dStr) lines.push(dStr);
         const isoClean = (astIsolate || '').trim();
         const chromClean = (astChrom || '').trim();
+        const suspectClean = (astSuspect || '').trim();
         if (astMode === 'mix') {
           const titleBase = `AST Campuran (${astMixOrg1} + ${astMixOrg2})`;
           lines.push(isoClean ? `${titleBase} - ${isoClean}` : titleBase);
-          if (chromClean) lines.push(`Chrom : ${formatChromOutput(chromClean)}`);
+          appendChromAndSuspectLines(lines, chromClean, suspectClean);
           lines.push('=====================================');
           const { list1, list2 } = getMixLists();
           const st = ensureMixStore();
@@ -1359,7 +1623,7 @@
           return lines.join('\n');
         }
         lines.push(isoClean ? `AST ${astOrg} - ${isoClean}` : `AST ${astOrg}`);
-        if (chromClean) lines.push(`Chrom : ${formatChromOutput(chromClean)}`);
+        appendChromAndSuspectLines(lines, chromClean, suspectClean);
         lines.push('=====================================');
         const list = AST_DATA[astOrg] || [];
         const st = astValues[astOrg] || {};
@@ -1434,7 +1698,6 @@
     }
 
     // Baca parameter URL dari Action AppSheet (opsional)
-    // Contoh: ?tab=ast&tgl=2026-12-04&koloni=BAP%20K1&kode=EC1
     const params = new URLSearchParams(window.location.search);
     const pTab = (params.get('tab') || '').toLowerCase();
     if (['kultur', 'gram', 'ast'].includes(pTab)) {
@@ -1460,6 +1723,11 @@
     if (pOrg && AST_DATA[pOrg]) {
       astOrg = pOrg;
     }
+    const pChrom = params.get('chrom');
+    if (pChrom) astChrom = pChrom;
+    const pSuspek = params.get('suspek') || params.get('bakteri');
+    if (pSuspek) astSuspect = pSuspek;
+
     const pKode = normalizeCodeKey(params.get('kode') || params.get('preset') || '');
     if (pKode && PRESETS[activeTab] && PRESETS[activeTab][pKode]) {
       presetDraftCode[activeTab] = pKode;
@@ -1576,13 +1844,17 @@
         #${ID} .mh-chip:hover:not(.on) { border-color: #0d9488; color: #0f766e; background: #f0fdfa; }
         #${ID} .mh-chip.on { background: #0f766e; color: #fff; border-color: #0f766e; font-weight: 700; }
         #${ID} .mh-chip.morph.on { background: #0369a1; border-color: #0369a1; }
-        #${ID} .mh-chrom-dd { position: absolute; top: calc(100% + 3px); left: 0; right: 0; max-height: 205px; overflow-y: auto; background: #ffffff; border: 1.5px solid #0d9488; border-radius: 8px; box-shadow: 0 12px 28px rgba(15, 23, 42, 0.22); z-index: 60; }
+        #${ID} .mh-dual-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+        #${ID}.mh-narrow .mh-dual-grid { grid-template-columns: 1fr; }
+        #${ID} .mh-chrom-dd { position: absolute; top: calc(100% + 3px); left: 0; right: 0; max-height: 215px; overflow-y: auto; background: #ffffff; border: 1.5px solid #0d9488; border-radius: 8px; box-shadow: 0 12px 28px rgba(15, 23, 42, 0.22); z-index: 60; }
         #${ID} .mh-chrom-dd::-webkit-scrollbar { width: 6px; }
         #${ID} .mh-chrom-dd::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 999px; }
-        #${ID} .mh-chrom-opt { padding: 6px 9px; font-size: 11.5px; color: #1e293b; border-bottom: 1px solid #f1f5f9; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 6px; transition: background 0.1s; }
+        #${ID} .mh-dd-sec-lbl { padding: 4px 9px; font-size: 10px; font-weight: 700; background: #eff6ff; color: #1d4ed8; border-bottom: 1px solid #dbeafe; position: sticky; top: 0; z-index: 2; }
+        #${ID} .mh-chrom-opt { padding: 5.5px 9px; font-size: 11.5px; color: #1e293b; border-bottom: 1px solid #f1f5f9; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 6px; transition: background 0.1s; }
         #${ID} .mh-chrom-opt:last-child { border-bottom: none; }
         #${ID} .mh-chrom-opt:hover, #${ID} .mh-chrom-opt.hi { background: #f0fdfa; color: #0f766e; }
         #${ID} .mh-chrom-opt.sel { background: #ccfbf1; color: #0f766e; font-weight: 700; }
+        #${ID} .mh-chrom-hint { font-size: 10px; color: #64748b; font-style: italic; white-space: nowrap; }
         #${ID} .mh-chrom-man { padding: 6px 9px; font-size: 11px; color: #0369a1; background: #f0f9ff; border-top: 1px dashed #bae6fd; cursor: pointer; font-weight: 700; }
         #${ID} .mh-chrom-man:hover { background: #e0f2fe; }
         #${ID} .mh-gram-box { border: 1px solid #cbd5e1; border-radius: 9px; overflow: hidden; background: #fff; margin-bottom: 8px; }
@@ -1666,6 +1938,7 @@
           <span class="mh-hdr-badge">CLSI M100 2026</span>
         </div>
         <div class="mh-hdr-btns">
+          <button id="mh-snd-tog" title="Aktif / matikan efek suara Ngopi Cuyy saat Copy">${soundEnabled ? '🔊' : '🔇'}</button>
           <button id="mh-sz-s" data-sz="680" title="Ukuran Kecil (680px)">S</button>
           <button id="mh-sz-m" data-sz="940" title="Ukuran Sedang (940px)">M</button>
           <button id="mh-sz-l" data-sz="1160" title="Ukuran Lebar (1160px)">L</button>
@@ -1701,6 +1974,21 @@
     ['keydown', 'keyup', 'keypress'].forEach(evName => {
       wrap.addEventListener(evName, e => { e.stopPropagation(); }, false);
     });
+
+    const sndBtn = document.getElementById('mh-snd-tog');
+    if (sndBtn) {
+      sndBtn.onclick = () => {
+        soundEnabled = !soundEnabled;
+        try { localStorage.setItem(SOUND_KEY, soundEnabled ? '1' : '0'); } catch (e) {}
+        sndBtn.textContent = soundEnabled ? '🔊' : '🔇';
+        if (soundEnabled) {
+          playNgopiCuyySound();
+          showToast('🔊 Suara Ngopi Cuyy aktif!');
+        } else {
+          showToast('🔇 Suara dimatikan');
+        }
+      };
+    }
 
     let lastSyncW = 0;
     let syncRaf = null;
@@ -1834,12 +2122,21 @@
     };
 
     const onDocMouseDown = e => {
-      if (!chromDdOpen) return;
-      const cWrap = document.getElementById('ast-chrom-wrap');
-      if (cWrap && !cWrap.contains(e.target)) {
-        chromDdOpen = false;
-        const dd = document.getElementById('ast-chrom-dd');
-        if (dd) dd.style.display = 'none';
+      if (chromDdOpen) {
+        const cWrap = document.getElementById('ast-chrom-wrap');
+        if (cWrap && !cWrap.contains(e.target)) {
+          chromDdOpen = false;
+          const dd = document.getElementById('ast-chrom-dd');
+          if (dd) dd.style.display = 'none';
+        }
+      }
+      if (suspectDdOpen) {
+        const sWrap = document.getElementById('ast-suspect-wrap');
+        if (sWrap && !sWrap.contains(e.target)) {
+          suspectDdOpen = false;
+          const dd = document.getElementById('ast-suspect-dd');
+          if (dd) dd.style.display = 'none';
+        }
       }
     };
 
@@ -1941,14 +2238,15 @@
       document.getElementById('mh-copy').onclick = () => {
         const txt = buildOutput();
         if (!txt) { showToast('Belum ada data untuk disalin', false); return; }
+        playNgopiCuyySound();
         copyTextSafe(txt, () => {
           const copyBtn = document.getElementById('mh-copy');
           if (copyBtn) {
             const orig = copyBtn.innerHTML;
-            copyBtn.innerHTML = '✅ Tersalin!';
+            copyBtn.innerHTML = '☕ Tersalin!';
             setTimeout(() => { if (copyBtn && document.body.contains(copyBtn)) copyBtn.innerHTML = orig; }, 1400);
           }
-          showToast('📋 Hasil berhasil disalin!');
+          showToast('☕ Hasil disalin! Ngopi cuyy~');
         });
       };
 
@@ -1979,8 +2277,11 @@
             astValues[astOrg] = {};
           }
           astChrom = '';
+          astSuspect = '';
           chromDdOpen = false;
           chromFilterActive = false;
+          suspectDdOpen = false;
+          suspectFilterActive = false;
           astSearch = '';
           astEditMode = false;
           astDateISO = getTodayISO();
@@ -2540,17 +2841,30 @@
               ${ISOLATE_CHIPS.map(ic => `<span class="mh-chip ${astIsolate===ic?'on':''}" data-iso="${ic}">${ic}</span>`).join('')}
             </div>
           </div>
-          <div id="ast-chrom-wrap" style="position:relative;">
-            <div style="font-size:11px;font-weight:700;color:#334155;margin-bottom:3px;display:flex;justify-content:space-between;align-items:center;">
-              <span>Warna CHROMagar Orientation (Plate Reading):</span>
-              <span style="font-size:10px;color:#64748b;font-weight:600;">Pilih / cari / ketik manual</span>
+          <div class="mh-dual-grid">
+            <div id="ast-chrom-wrap" style="position:relative;">
+              <div style="font-size:11px;font-weight:700;color:#334155;margin-bottom:3px;display:flex;justify-content:space-between;align-items:center;">
+                <span>🎨 Warna CHROMagar Orientation:</span>
+              </div>
+              <div style="position:relative;display:flex;align-items:center;">
+                <input type="text" id="ast-chrom-txt" autocomplete="off" placeholder="Pilih / ketik warna Chrom..." value="${escAttr(astChrom)}" style="width:100%;padding:5px 46px 5px 8px;border:1.5px solid #99f6e4;border-radius:7px;background:#ffffff;font-size:11.5px;color:#0f172a;">
+                <button type="button" class="mh-clear-x" id="ast-chrom-clr" style="right:25px;display:${astChrom ? 'inline-block' : 'none'};" title="Hapus warna Chrom">✕</button>
+                <button type="button" id="ast-chrom-dd-btn" title="Daftar warna CHROMagar" style="position:absolute;right:4px;background:#f0fdfa;color:#0f766e;border:1px solid #99f6e4;border-radius:5px;width:19px;height:20px;font-size:10px;line-height:18px;text-align:center;cursor:pointer;padding:0;font-weight:700;">▾</button>
+              </div>
+              <div id="ast-chrom-dd" class="mh-chrom-dd" style="display:none;"></div>
             </div>
-            <div style="position:relative;display:flex;align-items:center;">
-              <input type="text" id="ast-chrom-txt" autocomplete="off" placeholder="Cari atau ketik manual warna ChromAgar..." value="${escAttr(astChrom)}" style="width:100%;padding:5px 46px 5px 8px;border:1.5px solid #99f6e4;border-radius:7px;background:#ffffff;font-size:12px;color:#0f172a;">
-              <button type="button" class="mh-clear-x" id="ast-chrom-clr" style="right:25px;display:${astChrom ? 'inline-block' : 'none'};" title="Hapus warna Chrom">✕</button>
-              <button type="button" id="ast-chrom-dd-btn" title="Tampilkan / sembunyikan daftar pilihan" style="position:absolute;right:4px;background:#f0fdfa;color:#0f766e;border:1px solid #99f6e4;border-radius:5px;width:19px;height:20px;font-size:10px;line-height:18px;text-align:center;cursor:pointer;padding:0;font-weight:700;">▾</button>
+
+            <div id="ast-suspect-wrap" style="position:relative;">
+              <div style="font-size:11px;font-weight:700;color:#334155;margin-bottom:3px;display:flex;justify-content:space-between;align-items:center;">
+                <span>🦠 Suspek / Nama Bakteri (<i>Miring</i>):</span>
+              </div>
+              <div style="position:relative;display:flex;align-items:center;">
+                <input type="text" id="ast-suspect-txt" autocomplete="off" placeholder="Cari spesies / sp. / spp..." value="${escAttr(astSuspect)}" style="width:100%;padding:5px 46px 5px 8px;border:1.5px solid #93c5fd;border-radius:7px;background:#ffffff;font-size:11.5px;font-style:italic;color:#0f172a;">
+                <button type="button" class="mh-clear-x" id="ast-suspect-clr" style="right:25px;display:${astSuspect ? 'inline-block' : 'none'};" title="Hapus nama bakteri">✕</button>
+                <button type="button" id="ast-suspect-dd-btn" title="Daftar bakteri dicurigai" style="position:absolute;right:4px;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;border-radius:5px;width:19px;height:20px;font-size:10px;line-height:18px;text-align:center;cursor:pointer;padding:0;font-weight:700;">▾</button>
+              </div>
+              <div id="ast-suspect-dd" class="mh-chrom-dd" style="display:none;"></div>
             </div>
-            <div id="ast-chrom-dd" class="mh-chrom-dd" style="display:none;"></div>
           </div>
         `;
 
@@ -2790,18 +3104,19 @@
           };
         });
 
+        // --- Dropdown 1: Warna CHROMagar Orientation ---
         const chromInp = document.getElementById('ast-chrom-txt');
         const chromDd = document.getElementById('ast-chrom-dd');
         const chromDdBtn = document.getElementById('ast-chrom-dd-btn');
         const chromClr = document.getElementById('ast-chrom-clr');
 
         function getFilteredChromList() {
-          if (!chromFilterActive) return CHROM_CHIPS;
+          if (!chromFilterActive) return CHROM_COLOR_OPTS;
           const tokens = (astChrom || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
-          if (!tokens.length) return CHROM_CHIPS;
-          return CHROM_CHIPS.filter(c => {
-            const low = c.val.toLowerCase();
-            return tokens.every(tok => low.includes(tok));
+          if (!tokens.length) return CHROM_COLOR_OPTS;
+          return CHROM_COLOR_OPTS.filter(c => {
+            const hay = (c.val + ' ' + (c.hint || '')).toLowerCase();
+            return tokens.every(tok => hay.includes(tok));
           });
         }
 
@@ -2811,19 +3126,20 @@
           const items = getFilteredChromList();
           if (chromHiIdx >= items.length) chromHiIdx = items.length - 1;
           const trimmed = (astChrom || '').trim();
-          const exactMatch = CHROM_CHIPS.some(c => c.val.toLowerCase() === trimmed.toLowerCase());
+          const exactMatch = CHROM_COLOR_OPTS.some(c => c.val.toLowerCase() === trimmed.toLowerCase());
           let html = '';
           if (items.length) {
             html += items.map((c, idx) => {
               const isSel = astChrom === c.val;
               const isHi = idx === chromHiIdx;
-              return `<div class="mh-chrom-opt ${isSel ? 'sel' : ''} ${isHi ? 'hi' : ''}" data-chrom-opt="${escAttr(c.val)}"><span>${c.html}</span>${isSel ? '<span style="font-size:11px;">✓</span>' : ''}</div>`;
+              const hintHtml = c.hint ? `<span class="mh-chrom-hint">${escHtml(c.hint)}</span>` : '';
+              return `<div class="mh-chrom-opt ${isSel ? 'sel' : ''} ${isHi ? 'hi' : ''}" data-chrom-opt="${escAttr(c.val)}"><span>${escHtml(c.val)}</span>${isSel ? '<span style="font-size:11px;">✓</span>' : hintHtml}</div>`;
             }).join('');
           } else {
             html += `<div style="padding:8px 9px;font-size:11px;color:#64748b;">Tidak ada di daftar preset untuk "<strong>${escHtml(trimmed)}</strong>".</div>`;
           }
           if (trimmed && !exactMatch) {
-            html += `<div class="mh-chrom-man" data-chrom-manual="1">✍️ Gunakan input manual: "${escHtml(trimmed)}"</div>`;
+            html += `<div class="mh-chrom-man" data-chrom-manual="1">✍️ Gunakan warna manual: "${escHtml(trimmed)}"</div>`;
           }
           chromDd.innerHTML = html;
           chromDd.style.display = 'block';
@@ -2855,9 +3171,11 @@
 
         if (chromInp) {
           chromInp.onfocus = () => {
+            suspectDdOpen = false;
+            if (suspectDd) suspectDd.style.display = 'none';
             chromDdOpen = true;
             chromFilterActive = false;
-            chromHiIdx = CHROM_CHIPS.findIndex(c => c.val === astChrom);
+            chromHiIdx = CHROM_COLOR_OPTS.findIndex(c => c.val === astChrom);
             renderChromDropdown();
           };
           chromInp.onclick = () => {
@@ -2915,9 +3233,11 @@
         if (chromDdBtn) {
           chromDdBtn.onmousedown = e => {
             e.preventDefault();
+            suspectDdOpen = false;
+            if (suspectDd) suspectDd.style.display = 'none';
             chromDdOpen = !chromDdOpen;
             chromFilterActive = false;
-            chromHiIdx = CHROM_CHIPS.findIndex(c => c.val === astChrom);
+            chromHiIdx = CHROM_COLOR_OPTS.findIndex(c => c.val === astChrom);
             renderChromDropdown();
             if (chromDdOpen && chromInp) chromInp.focus();
           };
@@ -2932,6 +3252,179 @@
             chromClr.style.display = 'none';
             chromDdOpen = true;
             renderChromDropdown();
+            refreshPreview();
+          };
+        }
+
+        // --- Dropdown 2: Suspek / Nama Bakteri Dicurigai (Spesies & sp./spp. huruf miring) ---
+        const suspectInp = document.getElementById('ast-suspect-txt');
+        const suspectDd = document.getElementById('ast-suspect-dd');
+        const suspectDdBtn = document.getElementById('ast-suspect-dd-btn');
+        const suspectClr = document.getElementById('ast-suspect-clr');
+
+        function getColorSuggestedTaxa() {
+          const cTrim = (astChrom || '').trim().toLowerCase();
+          if (!cTrim) return [];
+          const found = CHROM_COLOR_OPTS.find(c => c.val.toLowerCase() === cTrim) ||
+                        CHROM_COLOR_OPTS.find(c => cTrim && c.val.toLowerCase().includes(cTrim));
+          return found && Array.isArray(found.suggest) ? found.suggest : [];
+        }
+
+        function getFilteredSuspectList() {
+          const suggested = getColorSuggestedTaxa();
+          const suggestedSet = new Set(suggested);
+          const remaining = SUSPECT_BACTERIA_OPTS.filter(b => !suggestedSet.has(b));
+          const ordered = [...suggested, ...remaining];
+          if (!suspectFilterActive) {
+            return { ordered, suggestedCount: suggested.length };
+          }
+          const tokens = (astSuspect || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
+          if (!tokens.length) {
+            return { ordered, suggestedCount: suggested.length };
+          }
+          const filtSug = suggested.filter(b => tokens.every(tok => b.toLowerCase().includes(tok)));
+          const filtRem = remaining.filter(b => tokens.every(tok => b.toLowerCase().includes(tok)));
+          return { ordered: [...filtSug, ...filtRem], suggestedCount: filtSug.length };
+        }
+
+        function renderSuspectDropdown() {
+          if (!suspectDd) return;
+          if (!suspectDdOpen) { suspectDd.style.display = 'none'; return; }
+          const { ordered, suggestedCount } = getFilteredSuspectList();
+          if (suspectHiIdx >= ordered.length) suspectHiIdx = ordered.length - 1;
+          const trimmed = (astSuspect || '').trim();
+          const exactMatch = SUSPECT_BACTERIA_OPTS.some(b => b.toLowerCase() === trimmed.toLowerCase());
+          let html = '';
+          if (ordered.length) {
+            ordered.forEach((bName, idx) => {
+              if (suggestedCount > 0 && idx === 0) {
+                html += `<div class="mh-dd-sec-lbl">⭐ Sesuai warna CHROMagar (${escHtml(astChrom)})</div>`;
+              } else if (suggestedCount > 0 && idx === suggestedCount) {
+                html += `<div class="mh-dd-sec-lbl" style="background:#f1f5f9;color:#475569;border-color:#e2e8f0;">🦠 Daftar Semua Bakteri / Jamur</div>`;
+              }
+              const isSel = astSuspect === bName;
+              const isHi = idx === suspectHiIdx;
+              html += `<div class="mh-chrom-opt ${isSel ? 'sel' : ''} ${isHi ? 'hi' : ''}" data-sus-opt="${escAttr(bName)}"><span>${formatTaxaHtml(bName)}</span>${isSel ? '<span style="font-size:11px;">✓</span>' : ''}</div>`;
+            });
+          } else {
+            html += `<div style="padding:8px 9px;font-size:11px;color:#64748b;">Tidak ada di daftar preset untuk "<strong>${escHtml(trimmed)}</strong>".</div>`;
+          }
+          if (trimmed && !exactMatch) {
+            html += `<div class="mh-chrom-man" data-sus-manual="1">✍️ Gunakan input manual: ${formatTaxaHtml(trimmed)}</div>`;
+          }
+          suspectDd.innerHTML = html;
+          suspectDd.style.display = 'block';
+          suspectDd.querySelectorAll('[data-sus-opt]').forEach(optEl => {
+            optEl.onmousedown = e => {
+              e.preventDefault();
+              astSuspect = optEl.dataset.susOpt;
+              suspectDdOpen = false;
+              suspectFilterActive = false;
+              suspectHiIdx = -1;
+              if (suspectInp) suspectInp.value = astSuspect;
+              if (suspectClr) suspectClr.style.display = astSuspect ? 'inline-block' : 'none';
+              renderSuspectDropdown();
+              refreshPreview();
+            };
+          });
+          const manEl = suspectDd.querySelector('[data-sus-manual]');
+          if (manEl) {
+            manEl.onmousedown = e => {
+              e.preventDefault();
+              suspectDdOpen = false;
+              suspectFilterActive = false;
+              suspectHiIdx = -1;
+              renderSuspectDropdown();
+              refreshPreview();
+            };
+          }
+        }
+
+        if (suspectInp) {
+          suspectInp.onfocus = () => {
+            chromDdOpen = false;
+            if (chromDd) chromDd.style.display = 'none';
+            suspectDdOpen = true;
+            suspectFilterActive = false;
+            const { ordered } = getFilteredSuspectList();
+            suspectHiIdx = ordered.findIndex(b => b === astSuspect);
+            renderSuspectDropdown();
+          };
+          suspectInp.onclick = () => {
+            if (!suspectDdOpen) { suspectDdOpen = true; suspectFilterActive = false; renderSuspectDropdown(); }
+          };
+          suspectInp.oninput = e => {
+            astSuspect = e.target.value;
+            suspectDdOpen = true;
+            suspectFilterActive = true;
+            suspectHiIdx = 0;
+            if (suspectClr) suspectClr.style.display = astSuspect ? 'inline-block' : 'none';
+            renderSuspectDropdown();
+            refreshPreview();
+          };
+          suspectInp.onkeydown = e => {
+            const { ordered } = getFilteredSuspectList();
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              if (!suspectDdOpen) { suspectDdOpen = true; suspectHiIdx = 0; }
+              else if (ordered.length) { suspectHiIdx = (suspectHiIdx + 1) % ordered.length; }
+              renderSuspectDropdown();
+              const hiEl = suspectDd && suspectDd.querySelector('.mh-chrom-opt.hi');
+              if (hiEl) hiEl.scrollIntoView({ block: 'nearest' });
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              if (suspectDdOpen && ordered.length) {
+                suspectHiIdx = (suspectHiIdx - 1 + ordered.length) % ordered.length;
+                renderSuspectDropdown();
+                const hiEl = suspectDd && suspectDd.querySelector('.mh-chrom-opt.hi');
+                if (hiEl) hiEl.scrollIntoView({ block: 'nearest' });
+              }
+            } else if (e.key === 'Enter') {
+              e.preventDefault();
+              if (suspectDdOpen && suspectHiIdx >= 0 && ordered[suspectHiIdx]) {
+                astSuspect = ordered[suspectHiIdx];
+                suspectInp.value = astSuspect;
+                if (suspectClr) suspectClr.style.display = 'inline-block';
+              }
+              suspectDdOpen = false;
+              suspectFilterActive = false;
+              suspectHiIdx = -1;
+              renderSuspectDropdown();
+              refreshPreview();
+            } else if (e.key === 'Escape') {
+              if (suspectDdOpen) {
+                e.preventDefault();
+                suspectDdOpen = false;
+                suspectFilterActive = false;
+                renderSuspectDropdown();
+              }
+            }
+          };
+        }
+
+        if (suspectDdBtn) {
+          suspectDdBtn.onmousedown = e => {
+            e.preventDefault();
+            chromDdOpen = false;
+            if (chromDd) chromDd.style.display = 'none';
+            suspectDdOpen = !suspectDdOpen;
+            suspectFilterActive = false;
+            const { ordered } = getFilteredSuspectList();
+            suspectHiIdx = ordered.findIndex(b => b === astSuspect);
+            renderSuspectDropdown();
+            if (suspectDdOpen && suspectInp) suspectInp.focus();
+          };
+        }
+
+        if (suspectClr) {
+          suspectClr.onclick = () => {
+            astSuspect = '';
+            suspectFilterActive = false;
+            suspectHiIdx = -1;
+            if (suspectInp) { suspectInp.value = ''; suspectInp.focus(); }
+            suspectClr.style.display = 'none';
+            suspectDdOpen = true;
+            renderSuspectDropdown();
             refreshPreview();
           };
         }
