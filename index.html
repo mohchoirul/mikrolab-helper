@@ -3811,14 +3811,44 @@
               if (inp.value !== clean) inp.value = clean;
             }
             let itemObj = null;
+            let currentList = [];
+            let valueStore = null;
+            let orgName = '';
             if (slot === 'v1' || slot === 'v2') {
               const st = ensureMixStore();
-              st[slot][idx] = inp.value;
-              itemObj = (slot === 'v1' ? AST_DATA[astMixOrg1] : AST_DATA[astMixOrg2])[idx];
+              valueStore = st[slot];
+              valueStore[idx] = inp.value;
+              orgName = slot === 'v1' ? astMixOrg1 : astMixOrg2;
+              currentList = AST_DATA[orgName] || [];
+              itemObj = currentList[idx];
             } else {
-              astValues[astOrg][idx] = inp.value;
-              itemObj = (AST_DATA[astOrg] || [])[idx];
+              valueStore = astValues[astOrg];
+              valueStore[idx] = inp.value;
+              orgName = astOrg;
+              currentList = AST_DATA[astOrg] || [];
+              itemObj = currentList[idx];
             }
+
+            // CRO dan CTX pada Streptococcus berbagi satu hasil: input dari
+            // salah satu kolom langsung memperbarui kolom pasangannya.
+            const code = String(itemObj && itemObj.code || '').toUpperCase();
+            if (orgName === 'Streptococcus pyogenes / agalactiae' && (code === 'CRO' || code === 'CTX')) {
+              const pairedCode = code === 'CRO' ? 'CTX' : 'CRO';
+              const pairedIdx = currentList.findIndex(x => String(x.code || '').toUpperCase() === pairedCode);
+              if (pairedIdx >= 0) {
+                valueStore[pairedIdx] = inp.value;
+                const pairedInput = body.querySelector(`[data-ast-slot="${slot}"][data-ast="${pairedIdx}"]`);
+                if (pairedInput) pairedInput.value = inp.value;
+                const pairedItem = currentList[pairedIdx];
+                const pairedBadge = document.getElementById(`ast-b-${slot}-${pairedIdx}`);
+                if (pairedBadge) {
+                  const pairedRes = evalAST(pairedItem, inp.value);
+                  pairedBadge.textContent = pairedRes || 'Kosong';
+                  pairedBadge.className = 'mh-badge ' + (!pairedRes ? 'b-e' : (pairedRes === 'Indeterminate' ? 'b-i' : (isResistantResult(pairedRes) ? 'b-r' : 'b-s')));
+                }
+              }
+            }
+
             const badge = document.getElementById(`ast-b-${slot}-${idx}`);
             if (badge && itemObj) {
               const res = evalAST(itemObj, inp.value);
