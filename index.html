@@ -175,7 +175,6 @@
         currentAudioEl = null;
       }
 
-      // 1. Jika user sudah memilih file audio langsung di browser (IndexedDB), putar file tersebut
       if (customAudioUrls[slot]) {
         const audio = new Audio(customAudioUrls[slot]);
         audio.volume = 1.0;
@@ -184,7 +183,6 @@
         return;
       }
 
-      // 2. Jika belum, otomatis putar file dari repository GitHub Pages (copy.mp3 / reset.mp3, dll.)
       const candidates = slot === 'copy'
         ? ['./copy.mp3', './copy.m4a', './copy.ogg', './copy.wav']
         : ['./reset.mp3', './reset.m4a', './reset.ogg', './reset.wav'];
@@ -335,6 +333,7 @@
 
     const LPF_OPTS = ['Negatif', '0-1/LPF (Positif 1+)', '2-9/LPF (Positif 2+)', '10-25/LPF (Positif 3+)', '>25/LPF (Positif 4+)'];
     const OIF_OPTS = ['Negatif', '0-1/OIF (Positif 1+)', '2-5/OIF (Positif 2+)', '6-30/OIF (Positif 3+)', '>30/OIF (Positif 4+)'];
+    const URINE_GRAM_OPTS = ['Negatif', 'Positif (1+)', 'Positif (2+)', 'Positif (3+)', 'Positif (4+)'];
     const COCCUS_MORPHS = ['Diplococcus', 'Diplococcus lancet', 'Tetracoccus', 'Bergerombol', 'Berantai'];
 
     const GRAM_ITEMS = [
@@ -819,6 +818,10 @@
     let gramMorph = {};
     let gramNote = {};
     let gramNoteOpen = {};
+    let gramUrineState = {};
+    let gramUrineMorph = {};
+    let gramUrineNote = {};
+    let gramUrineNoteOpen = {};
     let gramVagState = {};
     let gramVagMorph = {};
     let gramVagNote = {};
@@ -899,6 +902,9 @@
           gramState: cloneObj(gramState),
           gramMorph: cloneObj(gramMorph),
           gramNote: cloneObj(gramNote),
+          gramUrineState: cloneObj(gramUrineState),
+          gramUrineMorph: cloneObj(gramUrineMorph),
+          gramUrineNote: cloneObj(gramUrineNote),
           gramVagState: cloneObj(gramVagState),
           gramVagMorph: cloneObj(gramVagMorph),
           gramVagNote: cloneObj(gramVagNote),
@@ -946,13 +952,20 @@
         return;
       }
       if (tab === 'gram') {
-        gramMode = snap.gramMode === 'vagina' ? 'vagina' : 'umum';
+        gramMode = snap.gramMode === 'vagina' ? 'vagina' : (snap.gramMode === 'urine' ? 'urine' : 'umum');
         gramState = snap.gramState ? cloneObj(snap.gramState) : {};
         gramMorph = snap.gramMorph ? cloneObj(snap.gramMorph) : {};
         gramNote = snap.gramNote ? cloneObj(snap.gramNote) : {};
         gramNoteOpen = {};
         Object.keys(gramNote).forEach(k => {
           if ((gramNote[k] || '').trim()) gramNoteOpen[k] = true;
+        });
+        gramUrineState = snap.gramUrineState ? cloneObj(snap.gramUrineState) : {};
+        gramUrineMorph = snap.gramUrineMorph ? cloneObj(snap.gramUrineMorph) : {};
+        gramUrineNote = snap.gramUrineNote ? cloneObj(snap.gramUrineNote) : {};
+        gramUrineNoteOpen = {};
+        Object.keys(gramUrineNote).forEach(k => {
+          if ((gramUrineNote[k] || '').trim()) gramUrineNoteOpen[k] = true;
         });
         gramVagState = snap.gramVagState ? cloneObj(snap.gramVagState) : {};
         gramVagMorph = snap.gramVagMorph ? cloneObj(snap.gramVagMorph) : {};
@@ -1006,6 +1019,10 @@
           const posCnt = Object.values(snap.gramVagState || {}).filter(v => v && v !== 'Negatif' && v !== 'Tidak dapat dinilai').length;
           const nugTxt = snap.nugentDisplay && snap.nugentDisplay !== 'off' ? ` | Nugent: ${calcNugentInfo(snap.nugentState || {}).total}/10` : '';
           return `Sekret Vagina (${posCnt} positif${nugTxt})`;
+        }
+        if (snap.gramMode === 'urine') {
+          const posCnt = Object.values(snap.gramUrineState || {}).filter(v => v && v !== 'Negatif').length;
+          return `Sampel Urine (${posCnt} parameter positif)`;
         }
         const posCnt = Object.values(snap.gramState || {}).filter(v => v && v !== 'Negatif').length;
         return `Gram Umum (${posCnt} parameter positif)`;
@@ -1604,6 +1621,21 @@
           }
           return lines.join('\n');
         }
+        if (gramMode === 'urine') {
+          const COL_GRAM = 10.5;
+          GRAM_ITEMS.forEach(g => {
+            const baseVal = gramUrineState[g.key] || 'Negatif';
+            const extras = [];
+            if (g.morphs && baseVal !== 'Negatif') {
+              getSortedMorphs(gramUrineMorph, g.key, g.morphs).forEach(m => extras.push(m));
+            }
+            const ketTxt = formatKetNote(gramUrineNote[g.key]);
+            if (ketTxt) extras.push(ketTxt);
+            const valStr = extras.length ? `${baseVal}, ${extras.join(', ')}` : baseVal;
+            lines.push(`${padToEm(g.label, COL_GRAM)}: ${valStr}`);
+          });
+          return lines.join('\n');
+        }
         const COL_GRAM = 10.5;
         GRAM_ITEMS.forEach(g => {
           const baseVal = gramState[g.key] || 'Negatif';
@@ -1762,7 +1794,7 @@
       astIsolate = pKoloni;
     }
     const pMode = (params.get('mode') || '').toLowerCase();
-    if (pMode === 'vagina' || pMode === 'umum') {
+    if (pMode === 'vagina' || pMode === 'urine' || pMode === 'umum') {
       gramMode = pMode;
     } else if (pMode === 'mix' || pMode === 'single') {
       astMode = pMode;
@@ -1878,8 +1910,8 @@
         #${ID} .mh-sda-box { background: #fff; border: 1.5px solid #99f6e4; border-radius: 8px; padding: 7px 8px; margin-top: 6px; box-shadow: 0 1px 3px rgba(13,148,136,0.06); }
         #${ID} .mh-sda-hdr { display: flex; justify-content: space-between; align-items: center; gap: 5px; flex-wrap: wrap; padding-bottom: 5px; margin-bottom: 6px; border-bottom: 1px dashed #cbd5e1; }
         #${ID} .mh-sda-tag { background: #ccfbf1; color: #0f766e; border: 1px solid #5eead4; font-weight: 700; font-size: 11px; padding: 2px 8px; border-radius: 6px; }
-        #${ID} .mh-mode-bar { display: flex; gap: 5px; background: #e2e8f0; padding: 4px; border-radius: 8px; margin-bottom: 7px; }
-        #${ID} .mh-mode-btn { flex: 1; border: none; background: transparent; color: #475569; font-weight: 700; font-size: 11.5px; padding: 5px 6px; border-radius: 6px; cursor: pointer; transition: all 0.15s; text-align: center; }
+        #${ID} .mh-mode-bar { display: flex; gap: 4px; background: #e2e8f0; padding: 4px; border-radius: 8px; margin-bottom: 7px; }
+        #${ID} .mh-mode-btn { flex: 1; border: none; background: transparent; color: #475569; font-weight: 700; font-size: 11px; padding: 5px 4px; border-radius: 6px; cursor: pointer; transition: all 0.15s; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         #${ID} .mh-mode-btn:hover:not(.active) { color: #0f172a; background: rgba(255,255,255,0.55); }
         #${ID} .mh-mode-btn.active { background: #ffffff; color: #0f766e; box-shadow: 0 1px 4px rgba(15,23,42,0.12); }
         #${ID} .mh-mix-banner-1 { background: linear-gradient(90deg, #ccfbf1, #e0f2fe); color: #0f766e; font-weight: 700; font-size: 11px; padding: 5px 8px; border-bottom: 1px solid #99f6e4; display: flex; justify-content: space-between; align-items: center; }
@@ -1909,6 +1941,7 @@
         #${ID} .mh-chrom-man:hover { background: #e0f2fe; }
         #${ID} .mh-gram-box { border: 1px solid #cbd5e1; border-radius: 9px; overflow: hidden; background: #fff; margin-bottom: 8px; }
         #${ID} .mh-gram-hdr { display: flex; justify-content: space-between; align-items: center; background: linear-gradient(90deg, #0f766e, #0d9488); color: #fff; padding: 5px 9px; font-weight: 700; font-size: 11px; gap: 6px; }
+        #${ID} .mh-gram-hdr.is-urine { background: linear-gradient(90deg, #0369a1, #0284c7); }
         #${ID} .mh-gram-subhdr { background: #e0f2fe; color: #0369a1; font-weight: 700; font-size: 10.5px; padding: 4px 9px; border-top: 1px solid #bae6fd; border-bottom: 1px solid #bae6fd; }
         #${ID} .mh-gram-row { padding: 5px 8px; border-bottom: 1px solid #f1f5f9; transition: background 0.12s; }
         #${ID} .mh-gram-row:last-child { border-bottom: none; }
@@ -2388,6 +2421,8 @@
             gramVagState = {}; gramVagMorph = {}; gramVagNote = {}; gramVagNoteOpen = {};
             nugentState = { lacto: 0, mob: 0, gard: 0 };
             nugentDisplay = 'off';
+          } else if (gramMode === 'urine') {
+            gramUrineState = {}; gramUrineMorph = {}; gramUrineNote = {}; gramUrineNoteOpen = {};
           } else {
             gramState = {}; gramMorph = {}; gramNote = {}; gramNoteOpen = {};
           }
@@ -2691,6 +2726,7 @@
         const modeBar = `
           <div class="mh-mode-bar">
             <button type="button" class="mh-mode-btn ${gramMode==='umum'?'active':''}" id="gr-mode-umum">🔬 Gram Umum</button>
+            <button type="button" class="mh-mode-btn ${gramMode==='urine'?'active':''}" id="gr-mode-urine">💧 Sampel Urine</button>
             <button type="button" class="mh-mode-btn ${gramMode==='vagina'?'active':''}" id="gr-mode-vagina">🧫 Sekret Vagina</button>
           </div>
         `;
@@ -2854,6 +2890,86 @@
               showToast('Nugent Score di-reset');
             };
           }
+        } else if (gramMode === 'urine') {
+          const rowsHtml = GRAM_ITEMS.map(g => {
+            const curVal = gramUrineState[g.key] || 'Negatif';
+            const isPos = curVal !== 'Negatif';
+            const hasNote = Boolean((gramUrineNote[g.key] || '').trim());
+            const showNoteInp = gramUrineNoteOpen[g.key] || hasNote;
+            const dispName = (isNarrow && g.shortLabel) ? g.shortLabel : g.label;
+            const segHtml = URINE_GRAM_OPTS.map((fullOpt, idx) => {
+              const active = curVal === fullOpt;
+              const btnCls = idx === 0 ? 'is-neg' : 'is-pos-btn';
+              return `<button type="button" class="mh-gbtn ${btnCls} ${active ? 'on' : ''}" data-ug="${g.key}" data-uv="${fullOpt}" title="${fullOpt}">${GRAM_SHORT_BTNS[idx]}</button>`;
+            }).join('');
+            const selMorphs = g.morphs ? getMorphList(gramUrineMorph, g.key) : [];
+            const morphHtml = (g.morphs && isPos) ? `
+              <div class="mh-gram-sub">
+                <span style="font-size:10.5px;color:#0369a1;font-weight:700;">Bentuk (bisa &gt;1):</span>
+                ${g.morphs.map(m => {
+                  const mOn = selMorphs.includes(m);
+                  return `<span class="mh-chip morph ${mOn?'on':''}" data-ugm="${g.key}" data-umv="${m}" style="margin:0;padding:2px 7px;">${m}</span>`;
+                }).join('')}
+              </div>
+            ` : '';
+            const noteRowHtml = showNoteInp ? `
+              <div class="mh-gram-sub">
+                <span style="font-size:10.5px;color:#0f766e;font-weight:700;">Ket.:</span>
+                <input type="text" style="flex:1;min-width:120px;padding:3px 7px;font-size:11px;" placeholder="Keterangan ${g.label} (opsional)..." value="${escAttr(gramUrineNote[g.key]||'')}" data-ugn="${g.key}">
+              </div>
+            ` : '';
+            return `
+              <div class="mh-gram-row ${isPos ? 'is-pos' : ''}">
+                <div class="mh-gram-main">
+                  <span class="mh-gram-lbl" title="${g.label}">${dispName}</span>
+                  <div class="mh-gram-seg">${segHtml}</div>
+                  <button type="button" class="mh-gnote-btn ${hasNote ? 'has' : ''}" data-ugn-tog="${g.key}" title="Tambah keterangan (Ket.)">+Ket</button>
+                </div>
+                ${morphHtml}
+                ${noteRowHtml}
+              </div>
+            `;
+          }).join('');
+
+          body.innerHTML = dateBar + presetBar + modeBar + `
+            <div class="mh-gram-box">
+              <div class="mh-gram-hdr is-urine">
+                <span>Gram Sampel Urine (Negatif / Positif 1+..4+)</span>
+                <button type="button" id="gr-urine-all-neg" style="background:rgba(255,255,255,0.2);border:1px solid rgba(255,255,255,0.35);color:#fff;border-radius:5px;padding:2px 7px;font-size:10.5px;font-weight:700;cursor:pointer;">Semua Negatif</button>
+              </div>
+              <div>${rowsHtml}</div>
+            </div>
+          `;
+
+          document.getElementById('gr-urine-all-neg').onclick = () => {
+            gramUrineState = {}; gramUrineMorph = {};
+            renderBody();
+            showToast('Semua parameter Gram Urine diset Negatif');
+          };
+          body.querySelectorAll('[data-ug]').forEach(btn => {
+            btn.onclick = () => {
+              gramUrineState[btn.dataset.ug] = btn.dataset.uv;
+              if (btn.dataset.uv === 'Negatif') delete gramUrineMorph[btn.dataset.ug];
+              renderBody();
+            };
+          });
+          body.querySelectorAll('[data-ugm]').forEach(ch => {
+            ch.onclick = () => { toggleMorphItem(gramUrineMorph, ch.dataset.ugm, ch.dataset.umv); renderBody(); };
+          });
+          body.querySelectorAll('[data-ugn-tog]').forEach(btn => {
+            btn.onclick = () => {
+              const k = btn.dataset.ugnTog;
+              gramUrineNoteOpen[k] = !gramUrineNoteOpen[k];
+              renderBody();
+              if (gramUrineNoteOpen[k]) {
+                const inp = body.querySelector(`[data-ugn="${k}"]`);
+                if (inp) inp.focus();
+              }
+            };
+          });
+          body.querySelectorAll('[data-ugn]').forEach(inp => {
+            inp.oninput = () => { gramUrineNote[inp.dataset.ugn] = inp.value; refreshPreview(); };
+          });
         } else {
           const rowsHtml = GRAM_ITEMS.map(g => {
             const curVal = gramState[g.key] || 'Negatif';
@@ -2944,6 +3060,8 @@
 
         const btnGrUmum = document.getElementById('gr-mode-umum');
         if (btnGrUmum) btnGrUmum.onclick = () => { gramMode = 'umum'; renderBody(); };
+        const btnGrUrine = document.getElementById('gr-mode-urine');
+        if (btnGrUrine) btnGrUrine.onclick = () => { gramMode = 'urine'; renderBody(); };
         const btnGrVag = document.getElementById('gr-mode-vagina');
         if (btnGrVag) btnGrVag.onclick = () => { gramMode = 'vagina'; renderBody(); };
       }
