@@ -261,7 +261,7 @@
 
     function toTitleCase(str) {
       if (!str) return '';
-      const keepUpper = new Set(['LF', 'NLF', 'SLF', 'PMN', 'OIF', 'LPF', 'MRSA', 'MSSA', 'ESBL', 'BAP', 'MC', 'SDA']);
+      const keepUpper = new Set(['LF', 'NLF', 'SLF', 'PMN', 'OIF', 'LPF', 'MRSA', 'MSSA', 'ESBL', 'MDRO', 'BAP', 'MC', 'SDA']);
       return str.trim().replace(/\s+/g, ' ').split(' ').map(w => {
         const up = w.toUpperCase();
         if (keepUpper.has(up)) return up;
@@ -660,7 +660,8 @@
         { code: 'LEV', name: 'Levofloxacin', s: 17, r: 13 },
         { code: 'DA', name: 'Clindamycin', s: 19, r: 15 },
         { code: 'AMP', name: 'Ampicillin', s: 24, r: 23 },
-        { code: 'CRO/CTX', name: 'Cefotaxime/Ceftriaxone', s: 24, r: 23 },
+        { code: 'CRO', name: 'Ceftriaxone', s: 24, r: 23 },
+        { code: 'CTX', name: 'Cefotaxime', s: 24, r: 23 },
         { code: 'FEP', name: 'Cefepime', s: 24, r: 23 },
         { code: 'C', name: 'Chloramphenicol', s: 21, r: 20 },
         { code: 'BAC', name: 'Bacitracin', s: 10, r: 9, sLabel: 'Streptococcus pyogenes', rLabel: 'Bukan S. pyogenes' }
@@ -736,6 +737,19 @@
                           rLabel: 'Resisten (MRSA)'
                         });
                       }
+                    } else {
+                      cleaned.push(it);
+                    }
+                  });
+                  base[k] = cleaned;
+                } else if (k === 'Streptococcus pyogenes / agalactiae') {
+                  const cleaned = [];
+                  parsed[k].forEach(it => {
+                    if (it && (it.code || '').toUpperCase() === 'CRO/CTX') {
+                      const sVal = Number(it.s) || 24;
+                      const rVal = Number(it.r) || 23;
+                      cleaned.push({ code: 'CRO', name: 'Ceftriaxone', s: sVal, r: rVal });
+                      cleaned.push({ code: 'CTX', name: 'Cefotaxime', s: sVal, r: rVal });
                     } else {
                       cleaned.push(it);
                     }
@@ -838,6 +852,8 @@
     let astIsolate = 'BAP K1';
     let astChrom = '';
     let astSuspect = '';
+    let astShowDetector = false;
+    let astDetectorEnabled = { ESBL: true, MRSA: true, MDRO: true };
     let chromDdOpen = false;
     let chromFilterActive = false;
     let chromHiIdx = -1;
@@ -888,6 +904,217 @@
       return astMixValues[k];
     }
 
+    const DIAGNOSTIC_DISC_CODES = new Set(['OPT', 'BAC', 'NOV', 'ESBL', 'D-TEST']);
+
+    const ANTIBIOTIC_CLASS_MAP = {
+      AMP: 'Penisilin',
+      P: 'Penisilin',
+      AMC: 'Penisilin + Inhibitor',
+      SAM: 'Penisilin + Inhibitor',
+      TZP: 'Penisilin + Inhibitor',
+      CRO: 'Sefalosporin',
+      CTX: 'Sefalosporin',
+      CAZ: 'Sefalosporin',
+      FEP: 'Sefalosporin',
+      CFM: 'Sefalosporin',
+      FOX: 'Sefamisin',
+      IPM: 'Karbapenem',
+      MEM: 'Karbapenem',
+      ETP: 'Karbapenem',
+      AK: 'Aminoglikosida',
+      CN: 'Aminoglikosida',
+      TOB: 'Aminoglikosida',
+      CIP: 'Fluorokuinolon',
+      LEV: 'Fluorokuinolon',
+      OFX: 'Fluorokuinolon',
+      MXF: 'Fluorokuinolon',
+      E: 'Makrolida',
+      AZM: 'Makrolida',
+      DA: 'Linkosamida',
+      DO: 'Tetrasiklin',
+      TE: 'Tetrasiklin',
+      TGC: 'Glisilsiklin',
+      SXT: 'Sulfonamida/TMP',
+      C: 'Fenikol',
+      FOS: 'Fosfomisin',
+      VA: 'Glikopeptida',
+      LZD: 'Oksazolidinon'
+    };
+
+    function getAntibioticClass(it) {
+      const code = (it.code || '').trim().toUpperCase();
+      if (ANTIBIOTIC_CLASS_MAP[code]) return ANTIBIOTIC_CLASS_MAP[code];
+      const nm = (it.name || '').toLowerCase();
+      if (nm.includes('penicillin') || nm.includes('ampicillin') && !nm.includes('sulbactam')) return 'Penisilin';
+      if (nm.includes('clav') || nm.includes('sulbactam') || nm.includes('tazobactam')) return 'Penisilin + Inhibitor';
+      if (nm.includes('cef') || nm.includes('ceph')) return 'Sefalosporin';
+      if (nm.includes('penem')) return 'Karbapenem';
+      if (nm.includes('mikacin') || nm.includes('gentamicin') || nm.includes('tobramycin')) return 'Aminoglikosida';
+      if (nm.includes('floxacin')) return 'Fluorokuinolon';
+      if (nm.includes('mycin') && (nm.includes('erythro') || nm.includes('azithro') || nm.includes('clarithro'))) return 'Makrolida';
+      if (nm.includes('clindamycin')) return 'Linkosamida';
+      if (nm.includes('cycline') && !nm.includes('tigecycline')) return 'Tetrasiklin';
+      if (nm.includes('tigecycline')) return 'Glisilsiklin';
+      if (nm.includes('trimoxazole') || nm.includes('trimethoprim')) return 'Sulfonamida/TMP';
+      if (nm.includes('chloramphenicol')) return 'Fenikol';
+      if (nm.includes('fosfomycin')) return 'Fosfomisin';
+      if (nm.includes('vancomycin') || nm.includes('teicoplanin')) return 'Glikopeptida';
+      if (nm.includes('linezolid')) return 'Oksazolidinon';
+      return code ? `Golongan ${code}` : 'Golongan Lain';
+    }
+
+    function isIntrinsicResistance(code, orgContext, suspectLower) {
+      const c = (code || '').trim().toUpperCase();
+      if (DIAGNOSTIC_DISC_CODES.has(c)) return true;
+      const orgLow = (orgContext || '').toLowerCase();
+      if (orgLow.includes('enterococcus') || suspectLower.includes('enterococcus')) {
+        return ['DA', 'SXT', 'CRO', 'CTX', 'CAZ', 'FEP', 'CFM', 'FOX'].includes(c);
+      }
+      if (orgLow.includes('pseudomonas') || suspectLower.includes('pseudomonas')) {
+        return ['AMP', 'AMC', 'SAM', 'CRO', 'CTX', 'CFM', 'FOX', 'SXT', 'DO', 'TE', 'TGC', 'C'].includes(c);
+      }
+      if (orgLow.includes('acinetobacter') || suspectLower.includes('acinetobacter')) {
+        return ['AMP', 'AMC', 'CRO', 'CTX', 'CFM', 'FOX', 'FOS', 'C'].includes(c);
+      }
+      if (suspectLower.includes('stenotrophomonas')) {
+        return ['IPM', 'MEM', 'ETP', 'AK', 'CN', 'AMP', 'AMC', 'SAM', 'CRO', 'CTX', 'CAZ', 'FEP', 'CFM'].includes(c);
+      }
+      if (suspectLower.includes('klebsiella')) {
+        return c === 'AMP';
+      }
+      if (
+        suspectLower.includes('enterobacter') ||
+        suspectLower.includes('citrobacter freundii') ||
+        suspectLower.includes('serratia') ||
+        suspectLower.includes('morganella') ||
+        suspectLower.includes('providencia')
+      ) {
+        return ['AMP', 'AMC', 'SAM', 'FOX'].includes(c);
+      }
+      if (suspectLower.includes('proteus mirabilis')) {
+        return ['DO', 'TE', 'TGC'].includes(c);
+      }
+      if (suspectLower.includes('proteus vulgaris')) {
+        return ['AMP', 'DO', 'TE', 'TGC'].includes(c);
+      }
+      return false;
+    }
+
+    function detectResistancePhenotypes() {
+      const entries = [];
+      if (astMode === 'mix') {
+        const { list1, list2 } = getMixLists();
+        const st = ensureMixStore();
+        list1.forEach((it, idx) => {
+          const raw = st.v1[idx];
+          if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+            entries.push({ it, raw, res: evalAST(it, raw), orgCtx: astMixOrg1 });
+          }
+        });
+        list2.forEach(({ it, origIdx }) => {
+          const raw = st.v2[origIdx];
+          if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+            entries.push({ it, raw, res: evalAST(it, raw), orgCtx: astMixOrg2 });
+          }
+        });
+      } else {
+        const list = AST_DATA[astOrg] || [];
+        const st = astValues[astOrg] || {};
+        list.forEach((it, idx) => {
+          const raw = st[idx];
+          if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+            entries.push({ it, raw, res: evalAST(it, raw), orgCtx: astOrg });
+          }
+        });
+      }
+
+      const suspectLow = (astSuspect || '').trim().toLowerCase();
+      let esblConfirmed = false;
+      let esblExplicitNeg = false;
+      const esblScreenHits = [];
+      let mrsaConfirmed = false;
+      const resistantClasses = new Set();
+
+      entries.forEach(({ it, res, orgCtx }) => {
+        if (!res) return;
+        const code = (it.code || '').trim().toUpperCase();
+        const nameLow = (it.name || '').toLowerCase();
+        const orgLow = (orgCtx || '').toLowerCase();
+
+        // 1. Cek Uji ESBL
+        if (code === 'ESBL' || nameLow.includes('esbl')) {
+          if (res === 'Positif') esblConfirmed = true;
+          else if (res === 'Negatif') esblExplicitNeg = true;
+          return;
+        }
+
+        // 2. Cek MRSA via Cefoxitin (FOX)
+        if (code === 'FOX' || nameLow.includes('cefoxitin')) {
+          if (
+            res === 'Resisten (MRSA)' ||
+            (isResistantResult(res) && (orgLow.includes('staphylococcus') || suspectLow.includes('staphylococcus')))
+          ) {
+            mrsaConfirmed = true;
+          }
+        }
+
+        // 3. Cek skrining ESBL (CRO / CTX / CAZ Resisten pada Enterobacterales / Gram Negatif)
+        const isNonFermenter =
+          orgLow.includes('pseudomonas') ||
+          orgLow.includes('acinetobacter') ||
+          suspectLow.includes('pseudomonas') ||
+          suspectLow.includes('acinetobacter') ||
+          suspectLow.includes('stenotrophomonas');
+
+        if (!isNonFermenter && ['CRO', 'CTX', 'CAZ'].includes(code) && isResistantResult(res)) {
+          if (orgLow.includes('gram negatif') || suspectLow.includes('escherichia') || suspectLow.includes('klebsiella') || suspectLow.includes('proteus') || suspectLow.includes('enterobacter') || suspectLow.includes('citrobacter') || suspectLow.includes('serratia')) {
+            if (!esblScreenHits.includes(code)) esblScreenHits.push(code);
+          }
+        }
+
+        // 4. Kumpulkan golongan antibiotik yang Resisten untuk MDRO
+        if (isResistantResult(res) && !isIntrinsicResistance(code, orgCtx, suspectLow)) {
+          resistantClasses.add(getAntibioticClass(it));
+        }
+      });
+
+      const mdroConfirmed = resistantClasses.size >= 3 || mrsaConfirmed;
+      const esblSuspectOnly = !esblConfirmed && !esblExplicitNeg && esblScreenHits.length > 0;
+
+      const tags = [];
+      const details = [];
+      if (esblConfirmed) {
+        tags.push('ESBL');
+        details.push('ESBL: Uji ESBL Positif');
+      }
+      if (mrsaConfirmed) {
+        tags.push('MRSA');
+        details.push('MRSA: Cefoxitin (FOX) Resisten');
+      }
+      if (mdroConfirmed) {
+        tags.push('MDRO');
+        if (mrsaConfirmed && resistantClasses.size < 3) {
+          details.push('MDRO: Termasuk kategori MRSA');
+        } else {
+          details.push(`MDRO: Resisten ${resistantClasses.size} golongan (${Array.from(resistantClasses).join(', ')})`);
+        }
+      }
+
+      return {
+        tags,
+        details,
+        esblSuspectOnly,
+        esblScreenHits,
+        resistantClasses: Array.from(resistantClasses)
+      };
+    }
+
+    function getActiveDetectorTags() {
+      if (!astShowDetector) return [];
+      const info = detectResistancePhenotypes();
+      return info.tags.filter(t => astDetectorEnabled[t] !== false);
+    }
+
     function captureTabSnapshot(tab) {
       if (tab === 'kultur') {
         return {
@@ -921,6 +1148,8 @@
             astIsolate,
             astChrom,
             astSuspect,
+            astShowDetector,
+            astDetectorEnabled: cloneObj(astDetectorEnabled),
             mixData: cloneObj(ensureMixStore())
           };
         }
@@ -930,6 +1159,8 @@
           astIsolate,
           astChrom,
           astSuspect,
+          astShowDetector,
+          astDetectorEnabled: cloneObj(astDetectorEnabled),
           singleData: cloneObj(astValues[astOrg] || {})
         };
       }
@@ -988,6 +1219,8 @@
         astIsolate = snap.astIsolate !== undefined ? snap.astIsolate : '';
         astChrom = snap.astChrom !== undefined ? snap.astChrom : '';
         astSuspect = snap.astSuspect !== undefined ? snap.astSuspect : '';
+        astShowDetector = Boolean(snap.astShowDetector);
+        astDetectorEnabled = snap.astDetectorEnabled ? cloneObj(snap.astDetectorEnabled) : { ESBL: true, MRSA: true, MDRO: true };
         if (snap.astMode === 'mix') {
           astMode = 'mix';
           if (snap.astMixOrg1 && AST_DATA[snap.astMixOrg1]) astMixOrg1 = snap.astMixOrg1;
@@ -1488,6 +1721,57 @@
       return acc;
     }
 
+    function updateAstDetectorUI() {
+      const box = document.getElementById('ast-detector-box');
+      if (!box) return;
+      const info = detectResistancePhenotypes();
+      const statusEl = document.getElementById('ast-det-status');
+      const pillsEl = document.getElementById('ast-det-pills');
+      const detailEl = document.getElementById('ast-det-detail');
+
+      if (statusEl) {
+        if (info.tags.length > 0) {
+          statusEl.innerHTML = info.tags.map(t => `<span class="mh-det-tag dt-${t.toLowerCase()}">${t}</span>`).join(' ');
+        } else if (info.esblSuspectOnly) {
+          statusEl.innerHTML = `<span class="mh-det-tag dt-sus">⚠️ Suspek ESBL (${escHtml(info.esblScreenHits.join('/'))} R)</span>`;
+        } else {
+          statusEl.innerHTML = `<span style="font-size:10.5px;color:#64748b;font-weight:600;">Belum terdeteksi MDRO / ESBL / MRSA</span>`;
+        }
+      }
+
+      if (detailEl) {
+        if (info.details.length > 0) {
+          detailEl.textContent = info.details.join(' • ');
+          detailEl.style.display = 'block';
+        } else if (info.esblSuspectOnly) {
+          detailEl.textContent = 'Isi Uji ESBL = Positif jika konfirmasi ESBL positif.';
+          detailEl.style.display = 'block';
+        } else {
+          detailEl.style.display = 'none';
+        }
+      }
+
+      if (pillsEl) {
+        if (astShowDetector && info.tags.length > 0) {
+          pillsEl.style.display = 'flex';
+          pillsEl.innerHTML = `<span style="font-size:10px;color:#475569;font-weight:700;">Label tampil:</span>` + info.tags.map(t => {
+            const on = astDetectorEnabled[t] !== false;
+            return `<span class="mh-chip ${on ? 'on' : ''}" data-det-tag="${t}" style="margin:0;padding:1px 7px;font-size:10px;">${on ? '✓ ' : ''}${t}</span>`;
+          }).join('');
+          pillsEl.querySelectorAll('[data-det-tag]').forEach(ch => {
+            ch.onclick = () => {
+              const tg = ch.dataset.detTag;
+              astDetectorEnabled[tg] = !(astDetectorEnabled[tg] !== false);
+              updateAstDetectorUI();
+              refreshPreview();
+            };
+          });
+        } else {
+          pillsEl.style.display = 'none';
+        }
+      }
+    }
+
     function updateAstSummaryBar() {
       const bar = document.getElementById('mh-ast-summary');
       if (!bar) return;
@@ -1496,12 +1780,15 @@
         return;
       }
       const st = getAstStats();
+      const detTags = detectResistancePhenotypes().tags;
+      const detBadges = detTags.map(t => `<span class="mh-stat-pill st-r">⚠️ ${t}</span>`).join('');
       bar.style.display = 'flex';
       bar.innerHTML = `
         <span class="mh-stat-pill st-tot">Terisi: <b>${st.total}</b></span>
         <span class="mh-stat-pill st-s">S: <b>${st.s}</b></span>
         <span class="mh-stat-pill st-i">I: <b>${st.i}</b></span>
         <span class="mh-stat-pill st-r">R: <b>${st.r}</b></span>
+        ${detBadges}
       `;
     }
 
@@ -1534,14 +1821,18 @@
       return padToEm(leftPart, colRes) + res;
     }
 
-    function appendChromAndSuspectLines(lines, chromClean, suspectClean) {
+    function appendChromAndSuspectLines(lines, chromClean, suspectClean, detectorTags) {
+      const detSuffix = (detectorTags && detectorTags.length) ? ` (${detectorTags.join(', ')})` : '';
       if (chromClean && suspectClean) {
         lines.push(`${padToEm('Chrom', 4.3)}: ${toSentenceCase(chromClean)}`);
-        lines.push(`${padToEm('Suspek', 4.3)}: ${formatTaxaItalic(suspectClean)}`);
+        lines.push(`${padToEm('Suspek', 4.3)}: ${formatTaxaItalic(suspectClean)}${detSuffix}`);
       } else if (chromClean) {
         lines.push(`Chrom : ${toSentenceCase(chromClean)}`);
+        if (detSuffix) lines.push(`Status : ${detectorTags.join(', ')}`);
       } else if (suspectClean) {
-        lines.push(`Suspek : ${formatTaxaItalic(suspectClean)}`);
+        lines.push(`Suspek : ${formatTaxaItalic(suspectClean)}${detSuffix}`);
+      } else if (detSuffix) {
+        lines.push(`Status : ${detectorTags.join(', ')}`);
       }
     }
 
@@ -1658,10 +1949,11 @@
         const isoClean = (astIsolate || '').trim();
         const chromClean = (astChrom || '').trim();
         const suspectClean = (astSuspect || '').trim();
+        const activeDetTags = getActiveDetectorTags();
         if (astMode === 'mix') {
           const titleBase = `AST Campuran (${astMixOrg1} + ${astMixOrg2})`;
           lines.push(isoClean ? `${titleBase} - ${isoClean}` : titleBase);
-          appendChromAndSuspectLines(lines, chromClean, suspectClean);
+          appendChromAndSuspectLines(lines, chromClean, suspectClean, activeDetTags);
           lines.push('=====================================');
           const { list1, list2 } = getMixLists();
           const st = ensureMixStore();
@@ -1704,7 +1996,7 @@
           return lines.join('\n');
         }
         lines.push(isoClean ? `AST ${astOrg} - ${isoClean}` : `AST ${astOrg}`);
-        appendChromAndSuspectLines(lines, chromClean, suspectClean);
+        appendChromAndSuspectLines(lines, chromClean, suspectClean, activeDetTags);
         lines.push('=====================================');
         const list = AST_DATA[astOrg] || [];
         const st = astValues[astOrg] || {};
@@ -1807,6 +2099,9 @@
     if (pChrom) astChrom = pChrom;
     const pSuspek = params.get('suspek') || params.get('bakteri');
     if (pSuspek) astSuspect = pSuspek;
+    if (params.get('detektor') === '1' || params.get('detector') === '1') {
+      astShowDetector = true;
+    }
 
     const pKode = normalizeCodeKey(params.get('kode') || params.get('preset') || '');
     if (pKode && PRESETS[activeTab] && PRESETS[activeTab][pKode]) {
@@ -1888,6 +2183,13 @@
         #${ID} .mh-sec { border: 1px solid #e2e8f0; border-radius: 9px; padding: 8px 10px; margin-bottom: 7px; background: #f8fafc; }
         #${ID} .mh-date-card { background: linear-gradient(to right, #f0fdfa, #f8fafc); border-color: #99f6e4; padding: 6px 10px; }
         #${ID} .mh-preset-card { background: linear-gradient(to right, #eff6ff, #f8fafc); border-color: #93c5fd; padding: 7px 9px; }
+        #${ID} .mh-det-bar { margin-top: 7px; padding: 6px 8px; border-radius: 7px; background: #fff1f2; border: 1px solid #fecdd3; }
+        #${ID} .mh-det-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+        #${ID} .mh-det-tag { display: inline-block; padding: 1.5px 7px; border-radius: 999px; font-size: 10px; font-weight: 700; letter-spacing: 0.2px; }
+        #${ID} .dt-esbl { background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; }
+        #${ID} .dt-mrsa { background: #fee2e2; color: #991b1b; border: 1px solid #ef4444; }
+        #${ID} .dt-mdro { background: #f3e8ff; color: #6b21a8; border: 1px solid #a855f7; }
+        #${ID} .dt-sus { background: #ffedd5; color: #9a3412; border: 1px solid #fb923c; }
         #${ID} .mh-preset-chips { display: flex; gap: 4px; flex-wrap: wrap; max-height: 54px; overflow-y: auto; padding-top: 2px; }
         #${ID} .mh-pchip { display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 999px; border: 1px solid #93c5fd; background: #ffffff; color: #1e40af; font-size: 10.5px; font-weight: 700; cursor: pointer; user-select: none; transition: all 0.12s; }
         #${ID} .mh-pchip:hover { background: #dbeafe; border-color: #2563eb; }
@@ -2282,1499 +2584,4 @@
         const cWrap = document.getElementById('ast-chrom-wrap');
         if (cWrap && !cWrap.contains(e.target)) {
           chromDdOpen = false;
-          const dd = document.getElementById('ast-chrom-dd');
-          if (dd) dd.style.display = 'none';
-        }
-      }
-      if (suspectDdOpen) {
-        const sWrap = document.getElementById('ast-suspect-wrap');
-        if (sWrap && !sWrap.contains(e.target)) {
-          suspectDdOpen = false;
-          const dd = document.getElementById('ast-suspect-dd');
-          if (dd) dd.style.display = 'none';
-        }
-      }
-    };
-
-    document.addEventListener('mousemove', onDocMouseMove);
-    document.addEventListener('mouseup', onDocMouseUp);
-    document.addEventListener('mousedown', onDocMouseDown);
-
-    wrap._cleanup = () => {
-      document.removeEventListener('mousemove', onDocMouseMove);
-      document.removeEventListener('mouseup', onDocMouseUp);
-      document.removeEventListener('mousedown', onDocMouseDown);
-      if (ro) ro.disconnect();
-      if (syncRaf) cancelAnimationFrame(syncRaf);
-    };
-
-    document.getElementById('mh-close').onclick = () => {
-      if (wrap._cleanup) wrap._cleanup();
-      wrap.remove();
-      try { window.close(); } catch (e) {}
-      const reopenWrap = document.getElementById('mh-reopen-wrap');
-      if (reopenWrap) reopenWrap.style.display = 'flex';
-    };
-
-    let minimized = false;
-    let prevHeight = '';
-    document.getElementById('mh-min').onclick = () => {
-      minimized = !minimized;
-      if (minimized) {
-        prevHeight = wrap.style.height;
-        wrap.style.height = 'auto';
-        wrap.style.minHeight = '0';
-      } else {
-        wrap.style.height = prevHeight;
-        wrap.style.minHeight = '320px';
-      }
-      document.getElementById('mh-workspace').style.display = minimized ? 'none' : 'flex';
-    };
-
-    function refreshPreview() {
-      const pv = document.getElementById('mh-preview');
-      const txt = buildOutput();
-      if (pv) pv.value = txt;
-      const lc = document.getElementById('mh-line-cnt');
-      if (lc) {
-        const lines = txt ? txt.split('\n').length : 0;
-        lc.textContent = lines ? `${lines} baris` : '';
-      }
-      updateAstSummaryBar();
-    }
-
-    function renderFooterActions() {
-      const act = document.getElementById('mh-actions');
-      if (!act) return;
-      safeBlurInside(act);
-      if (activeTab === 'ast') {
-        act.innerHTML = `
-          <button type="button" class="mh-act-btn btn-sens" id="mh-all-s" title="Isi semua antibiotik sebagai Sensitif">✅ Semua S</button>
-          <button type="button" class="mh-act-btn btn-res" id="mh-all-r" title="Isi semua antibiotik sebagai Resisten">⛔ Semua R</button>
-          <button type="button" class="mh-act-btn btn-copy" id="mh-copy">📋 Copy Hasil</button>
-          <button type="button" class="mh-act-btn btn-rst" id="mh-reset" title="Reset nilai AST">🔄</button>
-        `;
-        document.getElementById('mh-all-s').onclick = () => {
-          if (astMode === 'mix') {
-            const { list1, list2 } = getMixLists();
-            const st = ensureMixStore();
-            st.v1 = {}; st.v2 = {};
-            list1.forEach((it, idx) => { st.v1[idx] = it.type === 'toggle' ? 'Negatif' : String(it.s); });
-            list2.forEach(({ it, origIdx }) => { st.v2[origIdx] = it.type === 'toggle' ? 'Negatif' : String(it.s); });
-          } else {
-            const list = AST_DATA[astOrg] || [];
-            astValues[astOrg] = {};
-            list.forEach((it, idx) => { astValues[astOrg][idx] = it.type === 'toggle' ? 'Negatif' : String(it.s); });
-          }
-          renderBody();
-          showToast('✅ Semua diisi Sensitif');
-        };
-        document.getElementById('mh-all-r').onclick = () => {
-          if (astMode === 'mix') {
-            const { list1, list2 } = getMixLists();
-            const st = ensureMixStore();
-            st.v1 = {}; st.v2 = {};
-            list1.forEach((it, idx) => { st.v1[idx] = it.type === 'toggle' ? 'Positif' : '0'; });
-            list2.forEach(({ it, origIdx }) => { st.v2[origIdx] = it.type === 'toggle' ? 'Positif' : '0'; });
-          } else {
-            const list = AST_DATA[astOrg] || [];
-            astValues[astOrg] = {};
-            list.forEach((it, idx) => { astValues[astOrg][idx] = it.type === 'toggle' ? 'Positif' : '0'; });
-          }
-          renderBody();
-          showToast('⛔ Semua diisi Resisten');
-        };
-      } else {
-        act.innerHTML = `
-          <button type="button" class="mh-act-btn btn-copy" id="mh-copy">📋 Copy Hasil</button>
-          <button type="button" class="mh-act-btn btn-rst" id="mh-reset">🔄 Reset</button>
-        `;
-      }
-
-      document.getElementById('mh-copy').onclick = () => {
-        const txt = buildOutput();
-        if (!txt) { showToast('Belum ada data untuk disalin', false); return; }
-        playSoundEffect('copy');
-        copyTextSafe(txt, () => {
-          const copyBtn = document.getElementById('mh-copy');
-          if (copyBtn) {
-            const orig = copyBtn.innerHTML;
-            copyBtn.innerHTML = '✅ Tersalin!';
-            setTimeout(() => { if (copyBtn && document.body.contains(copyBtn)) copyBtn.innerHTML = orig; }, 1400);
-          }
-          showToast('📋 Hasil berhasil disalin!');
-        });
-      };
-
-      document.getElementById('mh-reset').onclick = () => {
-        playSoundEffect('reset');
-        safeBlurInside(wrap);
-        if (activeTab === 'kultur') {
-          kulturState = { BAP: [], MC: [] };
-          kulturEmptyStatus = { BAP: 'Belum ada pertumbuhan', MC: 'Belum ada pertumbuhan' };
-          sdaList = [];
-          kulturDateISO = getTodayISO();
-          kulturUseDate = true;
-          presetActiveCode.kultur = '';
-        } else if (activeTab === 'gram') {
-          if (gramMode === 'vagina') {
-            gramVagState = {}; gramVagMorph = {}; gramVagNote = {}; gramVagNoteOpen = {};
-            nugentState = { lacto: 0, mob: 0, gard: 0 };
-            nugentDisplay = 'off';
-          } else if (gramMode === 'urine') {
-            gramUrineState = {}; gramUrineMorph = {}; gramUrineNote = {}; gramUrineNoteOpen = {};
-          } else {
-            gramState = {}; gramMorph = {}; gramNote = {}; gramNoteOpen = {};
-          }
-          gramDateISO = getTodayISO();
-          gramUseDate = true;
-          presetActiveCode.gram = '';
-        } else if (activeTab === 'ast') {
-          if (astMode === 'mix') {
-            astMixValues[getMixPairKey()] = { v1: {}, v2: {} };
-          } else {
-            astValues[astOrg] = {};
-          }
-          astChrom = '';
-          astSuspect = '';
-          chromDdOpen = false;
-          chromFilterActive = false;
-          suspectDdOpen = false;
-          suspectFilterActive = false;
-          astSearch = '';
-          astEditMode = false;
-          astDateISO = getTodayISO();
-          astUseDate = true;
-          presetActiveCode.ast = '';
-        }
-        renderBody();
-        showToast('🔄 Form di-reset & siap input ulang');
-      };
-    }
-
-    function renderColonyCardHtml(prefixKey, idx, k, hemoPlaceholder, hemoOpts, warnaOpts, sifatOpts) {
-      return `
-        <div class="mh-kcard">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
-            <strong style="color:#0f766e;">Koloni K${idx + 1}</strong>
-            <button type="button" class="mh-btn-del" data-del="${prefixKey}:${idx}">Hapus</button>
-          </div>
-          <div class="mh-row">
-            ${hemoOpts && hemoOpts.length ? `
-              <select data-f="${prefixKey}:${idx}:hemo">
-                <option value="">${hemoPlaceholder}</option>
-                ${hemoOpts.map(o => `<option value="${o}" ${k.hemo===o?'selected':''}>${o}</option>`).join('')}
-              </select>` : ''}
-            <input type="text" list="dl-warna-${prefixKey}" style="width:118px;flex:1;min-width:95px;" placeholder="Warna koloni" value="${escAttr(k.warna||'')}" data-f="${prefixKey}:${idx}:warna">
-            <datalist id="dl-warna-${prefixKey}">
-              ${warnaOpts.map(o => `<option value="${o}">`).join('')}
-            </datalist>
-            <input type="text" list="dl-sifat-${prefixKey}" style="width:118px;flex:1;min-width:95px;" placeholder="Morfologi / Sifat" value="${escAttr(k.sifat||'')}" data-f="${prefixKey}:${idx}:sifat">
-            <datalist id="dl-sifat-${prefixKey}">
-              ${sifatOpts.map(o => `<option value="${o}">`).join('')}
-            </datalist>
-          </div>
-          <div class="mh-row" style="margin-bottom:0;">
-            <span style="font-size:11px;color:#475569;font-weight:700;">D:</span>
-            <input type="text" style="width:66px;" placeholder="1-2 / < 1" value="${escAttr(k.d||'')}" data-f="${prefixKey}:${idx}:d">
-            <span style="font-size:11px;color:#475569;font-weight:700;">Z:</span>
-            <input type="text" style="width:58px;" placeholder="1-4" value="${escAttr(k.z||'')}" data-f="${prefixKey}:${idx}:z">
-            <input type="text" style="flex:1;min-width:85px;" placeholder="Ket. tambahan (opsional)" value="${escAttr(k.note||'')}" data-f="${prefixKey}:${idx}:note">
-          </div>
-        </div>
-      `;
-    }
-
-    function renderAstRowHtml(it, idx, val, slotTag) {
-      const res = evalAST(it, val);
-      const cls = !res ? 'b-e' : (res === 'Indeterminate' ? 'b-i' : (isResistantResult(res) ? 'b-r' : 'b-s'));
-      const codeTag = it.code ? `<span class="mh-code-tag">${it.code}</span>` : '';
-      const badgeId = `ast-b-${slotTag}-${idx}`;
-      if (it.type === 'toggle') {
-        return `
-          <div class="mh-ast-row">
-            <div style="min-width:0;">${codeTag}<strong style="font-size:12px;">${it.name}</strong></div>
-            <select data-ast-slot="${slotTag}" data-ast="${idx}" data-ast-inp="1" style="width:100%;padding:4px 2px;font-weight:700;">
-              <option value="">-</option>
-              ${it.opts.map(o => `<option value="${o}" ${val===o?'selected':''}>${o}</option>`).join('')}
-            </select>
-            <div class="mh-badge ${cls}" id="${badgeId}">${res || 'Kosong'}</div>
-          </div>
-        `;
-      }
-      const interTxt = getInterRangeText(it);
-      return `
-        <div class="mh-ast-row">
-          <div style="min-width:0;">
-            ${codeTag}<strong style="font-size:12px;">${it.name}</strong>
-            <div style="font-size:10px;color:#64748b;margin-top:1px;">S ≥ ${it.s}${interTxt !== '-' ? ` | I: ${interTxt}` : ''} | R ≤ ${it.r}</div>
-          </div>
-          <input type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" class="mh-zone-inp" placeholder="mm" value="${escAttr(val)}" data-ast-slot="${slotTag}" data-ast="${idx}" data-ast-inp="1">
-          <div class="mh-badge ${cls}" id="${badgeId}">${res || 'Kosong'}</div>
-        </div>
-      `;
-    }
-
-    function renderBody() {
-      const body = document.getElementById('mh-body');
-      safeBlurInside(body);
-      renderFooterActions();
-
-      if (activeTab === 'kultur') {
-        const dateBar = renderDateBoxHtml('kl', kulturUseDate, kulturDateISO);
-        const presetBar = renderPresetBarHtml('kultur');
-        const mediaHtml = MEDIA_CFG.map(m => {
-          const list = kulturState[m.key];
-          const cards = list.map((k, idx) => renderColonyCardHtml(m.key, idx, k, m.hemoPlaceholder, m.hemolisis, m.warna, m.sifat)).join('');
-          const emptyBox = list.length === 0 ? `
-            <div class="mh-row" style="margin-bottom:0;">
-              <span style="font-size:11px;color:#475569;">Status kosong:</span>
-              <select data-empty="${m.key}" style="flex:1;min-width:140px;">
-                <option value="Belum ada pertumbuhan" ${kulturEmptyStatus[m.key]==='Belum ada pertumbuhan'?'selected':''}>Belum ada pertumbuhan</option>
-                <option value="Tidak ditanam" ${kulturEmptyStatus[m.key]==='Tidak ditanam'?'selected':''}>Tidak ditanam (sembunyikan)</option>
-                <option value="Kontaminasi" ${kulturEmptyStatus[m.key]==='Kontaminasi'?'selected':''}>Kontaminasi</option>
-              </select>
-            </div>
-          ` : '';
-          return `
-            <div class="mh-sec">
-              <div class="mh-sec-title"><span>${m.label}</span></div>
-              ${emptyBox}
-              ${cards}
-              <div style="display:flex;justify-content:flex-end;margin-top:6px;">
-                <button type="button" class="mh-btn-sm" data-add="${m.key}">+ Tambah Koloni</button>
-              </div>
-            </div>
-          `;
-        }).join('');
-
-        const sdaCardsHtml = sdaList.length === 0 ? `
-          <div style="font-size:11.5px;color:#64748b;">Tidak ditanam (klik <strong>+ Tambah Media SDA</strong> untuk input SDA 37°C / 25°C / susulan)</div>
-        ` : sdaList.map((sda, sIdx) => {
-          const hdrPreview = formatSdaHeader(sda);
-          const kCards = (sda.koloni || []).map((k, kIdx) => renderColonyCardHtml(`SDA_${sIdx}`, kIdx, k, '', [], SDA_META.warna, SDA_META.sifat)).join('');
-          const isCustomSt = sda.status === '__custom__';
-          const emptyObsHtml = (sda.koloni || []).length === 0 ? `
-            <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:5px 6px;margin-top:4px;">
-              <div class="mh-row" style="margin-bottom:${isCustomSt ? '4px' : '0'};">
-                <span style="font-size:11px;color:#475569;font-weight:700;">Hasil:</span>
-                <select data-sda-st="${sIdx}" style="flex:1;min-width:150px;font-size:11.5px;">
-                  ${SDA_META.statusOpts.map(opt => `<option value="${opt}" ${sda.status===opt?'selected':''}>${opt}</option>`).join('')}
-                  <option value="__custom__" ${isCustomSt?'selected':''}>Ketik keterangan manual...</option>
-                </select>
-              </div>
-              ${isCustomSt ? `<input type="text" data-sda-cst="${sIdx}" style="width:100%;font-size:11.5px;" placeholder="Contoh: Terdapat pertumbuhan koloni Putih di dalam lingkaran uji => Yeast" value="${escAttr(sda.customStatus||'')}">` : ''}
-            </div>
-          ` : '';
-          return `
-            <div class="mh-sda-box">
-              <div class="mh-sda-hdr">
-                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                  <span class="mh-sda-tag" id="sda-tag-${sIdx}">${hdrPreview}</span>
-                  <span class="mh-chip ${sda.temp==='37'?'on':''}" data-sda-temp="${sIdx}:37" style="margin:0;">37°C</span>
-                  <span class="mh-chip ${sda.temp==='25'?'on':''}" data-sda-temp="${sIdx}:25" style="margin:0;">25°C</span>
-                  <span class="mh-chip ${sda.temp===''?'on':''}" data-sda-temp="${sIdx}:" style="margin:0;">Tanpa Suhu</span>
-                </div>
-                <button type="button" class="mh-btn-del" data-sda-del="${sIdx}" title="Hapus media SDA ini">Hapus SDA</button>
-              </div>
-              <div class="mh-row" style="margin-bottom:4px;">
-                <span style="font-size:11px;color:#475569;font-weight:700;">Tgl Ino:</span>
-                <input type="date" data-sda-ino="${sIdx}" value="${sda.inoDate || ''}" style="padding:2px 5px;font-size:11px;font-weight:700;">
-                <label style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:#0f766e;font-weight:700;cursor:pointer;" title="Centang untuk menampilkan (Ino tgl) pada susulan">
-                  <input type="checkbox" data-sda-showino="${sIdx}" ${sda.showIno?'checked':''} style="accent-color:#0d9488;cursor:pointer;">
-                  <span>Tampil (Ino)</span>
-                </label>
-                <div style="display:inline-flex;align-items:center;gap:3px;margin-left:auto;">
-                  <span style="font-size:11px;color:#0f766e;font-weight:700;">H:</span>
-                  <input type="text" inputmode="numeric" data-sda-hari="${sIdx}" value="${sda.hari !== undefined ? sda.hari : ''}" placeholder="6" style="width:42px;text-align:center;font-weight:700;padding:3px 4px;">
-                </div>
-              </div>
-              ${emptyObsHtml}
-              ${kCards}
-              <div style="display:flex;justify-content:flex-end;margin-top:6px;">
-                <button type="button" class="mh-btn-sm" data-sda-addk="${sIdx}">+ Tambah Koloni</button>
-              </div>
-            </div>
-          `;
-        }).join('');
-
-        const sdaSectionHtml = `
-          <div class="mh-sec">
-            <div class="mh-sec-title"><span>SDA (Sabouraud)</span></div>
-            ${sdaCardsHtml}
-            <div style="display:flex;justify-content:flex-end;margin-top:6px;">
-              <button type="button" class="mh-btn-sm" id="btn-add-sda">+ Tambah Media SDA</button>
-            </div>
-          </div>
-        `;
-
-        body.innerHTML = dateBar + presetBar + mediaHtml + sdaSectionHtml;
-
-        bindDateBoxEvents('kl', upd => {
-          if (upd.useDate !== undefined) kulturUseDate = upd.useDate;
-          if (upd.dateISO !== undefined) {
-            kulturDateISO = upd.dateISO;
-            sdaList.forEach(sda => {
-              if (sda.inoDate) sda.hari = calcDiffDays(sda.inoDate, kulturDateISO);
-            });
-          }
-        });
-        bindPresetBarEvents('kultur');
-
-        body.querySelectorAll('[data-empty]').forEach(sel => {
-          sel.onchange = () => { kulturEmptyStatus[sel.dataset.empty] = sel.value; refreshPreview(); };
-        });
-        body.querySelectorAll('[data-add]').forEach(btn => {
-          btn.onclick = () => {
-            kulturState[btn.dataset.add].push({ hemo: '', warna: '', sifat: '', d: '', z: '', note: '' });
-            renderBody();
-          };
-        });
-        body.querySelectorAll('[data-del]').forEach(btn => {
-          btn.onclick = () => {
-            const [mk, idx] = btn.dataset.del.split(':');
-            if (mk.startsWith('SDA_')) {
-              const sIdx = Number(mk.split('_')[1]);
-              sdaList[sIdx].koloni.splice(Number(idx), 1);
-            } else {
-              kulturState[mk].splice(Number(idx), 1);
-            }
-            renderBody();
-          };
-        });
-        body.querySelectorAll('[data-f]').forEach(el => {
-          const handler = () => {
-            const [mk, idx, field] = el.dataset.f.split(':');
-            if (mk.startsWith('SDA_')) {
-              const sIdx = Number(mk.split('_')[1]);
-              sdaList[sIdx].koloni[Number(idx)][field] = el.value;
-            } else {
-              kulturState[mk][Number(idx)][field] = el.value;
-            }
-            refreshPreview();
-          };
-          el.onchange = handler;
-          el.oninput = handler;
-        });
-
-        const btnAddSda = document.getElementById('btn-add-sda');
-        if (btnAddSda) {
-          btnAddSda.onclick = () => {
-            const defTemp = sdaList.length === 0 ? '37' : '25';
-            sdaList.push({ temp: defTemp, inoDate: '', showIno: false, hari: '', status: 'Belum terdapat pertumbuhan koloni', customStatus: '', koloni: [] });
-            renderBody();
-          };
-        }
-        body.querySelectorAll('[data-sda-del]').forEach(btn => {
-          btn.onclick = () => { sdaList.splice(Number(btn.dataset.sdaDel), 1); renderBody(); };
-        });
-        body.querySelectorAll('[data-sda-temp]').forEach(ch => {
-          ch.onclick = () => {
-            const parts = ch.dataset.sdaTemp.split(':');
-            sdaList[Number(parts[0])].temp = parts[1] || '';
-            renderBody();
-          };
-        });
-        body.querySelectorAll('[data-sda-ino]').forEach(inp => {
-          inp.onchange = () => {
-            const sIdx = Number(inp.dataset.sdaIno);
-            sdaList[sIdx].inoDate = inp.value;
-            if (inp.value) sdaList[sIdx].hari = calcDiffDays(inp.value, kulturDateISO);
-            renderBody();
-          };
-          inp.onclick = () => { try { if (inp.showPicker) inp.showPicker(); } catch (err) {} };
-        });
-        body.querySelectorAll('[data-sda-showino]').forEach(chk => {
-          chk.onchange = () => {
-            const sIdx = Number(chk.dataset.sdaShowino);
-            sdaList[sIdx].showIno = chk.checked;
-            const tagEl = document.getElementById(`sda-tag-${sIdx}`);
-            if (tagEl) tagEl.textContent = formatSdaHeader(sdaList[sIdx]);
-            refreshPreview();
-          };
-        });
-        body.querySelectorAll('[data-sda-hari]').forEach(inp => {
-          inp.oninput = () => {
-            const sIdx = Number(inp.dataset.sdaHari);
-            const clean = inp.value.replace(/[^0-9]/g, '').slice(0, 3);
-            if (inp.value !== clean) inp.value = clean;
-            sdaList[sIdx].hari = clean;
-            const tagEl = document.getElementById(`sda-tag-${sIdx}`);
-            if (tagEl) tagEl.textContent = formatSdaHeader(sdaList[sIdx]);
-            refreshPreview();
-          };
-        });
-        body.querySelectorAll('[data-sda-st]').forEach(sel => {
-          sel.onchange = () => { sdaList[Number(sel.dataset.sdaSt)].status = sel.value; renderBody(); };
-        });
-        body.querySelectorAll('[data-sda-cst]').forEach(inp => {
-          inp.oninput = () => { sdaList[Number(inp.dataset.sdaCst)].customStatus = inp.value; refreshPreview(); };
-        });
-        body.querySelectorAll('[data-sda-addk]').forEach(btn => {
-          btn.onclick = () => {
-            sdaList[Number(btn.dataset.sdaAddk)].koloni.push({ hemo: '', warna: '', sifat: '', d: '', z: '', note: '' });
-            renderBody();
-          };
-        });
-      }
-
-      if (activeTab === 'gram') {
-        const dateBar = renderDateBoxHtml('gr', gramUseDate, gramDateISO);
-        const presetBar = renderPresetBarHtml('gram');
-        const rp = document.getElementById('mh-right-pane');
-        const isNarrow = (rp ? rp.offsetWidth : wrap.offsetWidth) < 410;
-        const modeBar = `
-          <div class="mh-mode-bar">
-            <button type="button" class="mh-mode-btn ${gramMode==='umum'?'active':''}" id="gr-mode-umum">🔬 Gram Umum</button>
-            <button type="button" class="mh-mode-btn ${gramMode==='urine'?'active':''}" id="gr-mode-urine">💧 Sampel Urine</button>
-            <button type="button" class="mh-mode-btn ${gramMode==='vagina'?'active':''}" id="gr-mode-vagina">🧫 Sekret Vagina</button>
-          </div>
-        `;
-
-        if (gramMode === 'vagina') {
-          let qualHeaderInserted = false;
-          const rowsHtml = VAGINA_GRAM_ITEMS.map(g => {
-            let subHdr = '';
-            if (g.kind === 'qual' && !qualHeaderInserted) {
-              qualHeaderInserted = true;
-              subHdr = `<div class="mh-gram-subhdr">Parameter Kualitatif &amp; Khusus Sekret Vagina</div>`;
-            }
-            const curVal = gramVagState[g.key] || g.defVal;
-            const isPos = curVal !== g.defVal;
-            const hasNote = Boolean((gramVagNote[g.key] || '').trim());
-            const showNoteInp = gramVagNoteOpen[g.key] || hasNote;
-            const dispName = (isNarrow && g.shortLabel) ? g.shortLabel : g.label;
-            let segHtml = '';
-            if (g.kind === 'quant') {
-              segHtml = g.opts.map((fullOpt, idx) => {
-                const active = curVal === fullOpt;
-                const btnCls = idx === 0 ? 'is-neg' : 'is-pos-btn';
-                return `<button type="button" class="mh-gbtn ${btnCls} ${active ? 'on' : ''}" data-vg="${g.key}" data-vv="${fullOpt}" title="${fullOpt}">${GRAM_SHORT_BTNS[idx]}</button>`;
-              }).join('');
-            } else {
-              segHtml = g.opts.map((fullOpt, idx) => {
-                const active = curVal === fullOpt;
-                const btnCls = idx === 0 ? 'is-neg' : 'is-pos-btn';
-                const lbl = (isNarrow && g.shortOpts) ? g.shortOpts[idx] : fullOpt;
-                return `<button type="button" class="mh-gbtn ${btnCls} ${active ? 'on' : ''}" data-vg="${g.key}" data-vv="${fullOpt}" title="${fullOpt}">${lbl}</button>`;
-              }).join('');
-            }
-            const selMorphs = g.morphs ? getMorphList(gramVagMorph, g.key) : [];
-            const morphHtml = (g.morphs && curVal !== 'Negatif') ? `
-              <div class="mh-gram-sub">
-                <span style="font-size:10.5px;color:#0369a1;font-weight:700;">Bentuk (bisa &gt;1):</span>
-                ${g.morphs.map(m => {
-                  const mOn = selMorphs.includes(m);
-                  return `<span class="mh-chip morph ${mOn?'on':''}" data-vgm="${g.key}" data-vmv="${m}" style="margin:0;padding:2px 7px;">${m}</span>`;
-                }).join('')}
-              </div>
-            ` : '';
-            const noteRowHtml = showNoteInp ? `
-              <div class="mh-gram-sub">
-                <span style="font-size:10.5px;color:#0f766e;font-weight:700;">Ket.:</span>
-                <input type="text" style="flex:1;min-width:120px;padding:3px 7px;font-size:11px;" placeholder="Keterangan ${g.label} (opsional)..." value="${escAttr(gramVagNote[g.key]||'')}" data-vgn="${g.key}">
-              </div>
-            ` : '';
-            return subHdr + `
-              <div class="mh-gram-row ${isPos ? 'is-pos' : ''}">
-                <div class="mh-gram-main">
-                  <span class="mh-gram-lbl" title="${g.label}">${dispName}</span>
-                  <div class="mh-gram-seg">${segHtml}</div>
-                  <button type="button" class="mh-gnote-btn ${hasNote ? 'has' : ''}" data-vgn-tog="${g.key}" title="Tambah keterangan (Ket.)">+Ket</button>
-                </div>
-                ${morphHtml}
-                ${noteRowHtml}
-              </div>
-            `;
-          }).join('');
-
-          const nug = calcNugentInfo(nugentState);
-          const nugRowsHtml = NUGENT_ITEMS.map(item => {
-            const curIdx = nugentState[item.key] !== undefined ? nugentState[item.key] : 0;
-            const curScore = (item.opts[curIdx] || item.opts[0]).score;
-            const btns = item.opts.map((o, idx) => `
-              <button type="button" class="mh-nopt ${curIdx === idx ? 'on' : ''}" data-nug-k="${item.key}" data-nug-i="${idx}" title="${o.full} → Skor ${o.score}">
-                ${o.label} <span style="opacity:0.85;">(${o.score})</span>
-              </button>
-            `).join('');
-            return `
-              <div class="mh-nug-row">
-                <div class="mh-nug-top">
-                  <div>
-                    <strong style="font-size:11.5px;color:#0f172a;font-style:italic;">${item.title}</strong>
-                    <span style="font-size:10px;color:#64748b;margin-left:4px;">${item.sub}</span>
-                  </div>
-                  <span style="font-size:10.5px;font-weight:700;color:#1d4ed8;background:#dbeafe;padding:1px 6px;border-radius:999px;">Skor: ${curScore}</span>
-                </div>
-                <div class="mh-nug-opts">${btns}</div>
-              </div>
-            `;
-          }).join('');
-
-          const nugentCardHtml = `
-            <div class="mh-nug-box">
-              <div class="mh-nug-hdr">
-                <span>🧮 Nugent Score (Independen)</span>
-                <div style="display:flex;align-items:center;gap:5px;">
-                  <span class="mh-badge ${nug.cls}" style="font-size:10.5px;padding:2px 8px;">Total: ${nug.total}/10 (${nug.interp})</span>
-                  <button type="button" id="nug-reset" style="background:rgba(255,255,255,0.2);border:1px solid rgba(255,255,255,0.35);color:#fff;border-radius:5px;padding:2px 6px;font-size:10px;font-weight:700;cursor:pointer;">Reset</button>
-                </div>
-              </div>
-              <div class="mh-nug-ctrl">
-                <span style="font-size:11px;font-weight:700;color:#1e3a8a;">Tampilkan di hasil:</span>
-                <div class="mh-nug-disp-seg">
-                  <button type="button" class="mh-ndbtn ${nugentDisplay==='off'?'on':''}" data-nug-disp="off">Sembunyikan</button>
-                  <button type="button" class="mh-ndbtn ${nugentDisplay==='summary'?'on':''}" data-nug-disp="summary">Jumlah Saja</button>
-                  <button type="button" class="mh-ndbtn ${nugentDisplay==='detail'?'on':''}" data-nug-disp="detail">Detail + Jumlah</button>
-                </div>
-              </div>
-              <div>${nugRowsHtml}</div>
-            </div>
-          `;
-
-          body.innerHTML = dateBar + presetBar + modeBar + `
-            <div class="mh-gram-box">
-              <div class="mh-gram-hdr">
-                <span>Gram Sekret Vagina</span>
-                <button type="button" id="gr-vag-def" style="background:rgba(255,255,255,0.2);border:1px solid rgba(255,255,255,0.35);color:#fff;border-radius:5px;padding:2px 7px;font-size:10.5px;font-weight:700;cursor:pointer;">Set Default</button>
-              </div>
-              <div>${rowsHtml}</div>
-            </div>
-          ` + nugentCardHtml;
-
-          document.getElementById('gr-vag-def').onclick = () => {
-            gramVagState = {}; gramVagMorph = {};
-            renderBody();
-            showToast('Parameter Sekret Vagina diset ke default');
-          };
-          body.querySelectorAll('[data-vg]').forEach(btn => {
-            btn.onclick = () => {
-              gramVagState[btn.dataset.vg] = btn.dataset.vv;
-              if (btn.dataset.vv === 'Negatif') delete gramVagMorph[btn.dataset.vg];
-              renderBody();
-            };
-          });
-          body.querySelectorAll('[data-vgm]').forEach(ch => {
-            ch.onclick = () => { toggleMorphItem(gramVagMorph, ch.dataset.vgm, ch.dataset.vmv); renderBody(); };
-          });
-          body.querySelectorAll('[data-vgn-tog]').forEach(btn => {
-            btn.onclick = () => {
-              const k = btn.dataset.vgnTog;
-              gramVagNoteOpen[k] = !gramVagNoteOpen[k];
-              renderBody();
-              if (gramVagNoteOpen[k]) {
-                const inp = body.querySelector(`[data-vgn="${k}"]`);
-                if (inp) inp.focus();
-              }
-            };
-          });
-          body.querySelectorAll('[data-vgn]').forEach(inp => {
-            inp.oninput = () => { gramVagNote[inp.dataset.vgn] = inp.value; refreshPreview(); };
-          });
-          body.querySelectorAll('[data-nug-disp]').forEach(btn => {
-            btn.onclick = () => { nugentDisplay = btn.dataset.nugDisp; renderBody(); };
-          });
-          body.querySelectorAll('[data-nug-k]').forEach(btn => {
-            btn.onclick = () => {
-              nugentState[btn.dataset.nugK] = Number(btn.dataset.nugI);
-              if (nugentDisplay === 'off') nugentDisplay = 'summary';
-              renderBody();
-            };
-          });
-          const btnNugRst = document.getElementById('nug-reset');
-          if (btnNugRst) {
-            btnNugRst.onclick = () => {
-              nugentState = { lacto: 0, mob: 0, gard: 0 };
-              nugentDisplay = 'off';
-              renderBody();
-              showToast('Nugent Score di-reset');
-            };
-          }
-        } else if (gramMode === 'urine') {
-          const rowsHtml = GRAM_ITEMS.map(g => {
-            const curVal = gramUrineState[g.key] || 'Negatif';
-            const isPos = curVal !== 'Negatif';
-            const hasNote = Boolean((gramUrineNote[g.key] || '').trim());
-            const showNoteInp = gramUrineNoteOpen[g.key] || hasNote;
-            const dispName = (isNarrow && g.shortLabel) ? g.shortLabel : g.label;
-            const segHtml = URINE_GRAM_OPTS.map((fullOpt, idx) => {
-              const active = curVal === fullOpt;
-              const btnCls = idx === 0 ? 'is-neg' : 'is-pos-btn';
-              return `<button type="button" class="mh-gbtn ${btnCls} ${active ? 'on' : ''}" data-ug="${g.key}" data-uv="${fullOpt}" title="${fullOpt}">${GRAM_SHORT_BTNS[idx]}</button>`;
-            }).join('');
-            const selMorphs = g.morphs ? getMorphList(gramUrineMorph, g.key) : [];
-            const morphHtml = (g.morphs && isPos) ? `
-              <div class="mh-gram-sub">
-                <span style="font-size:10.5px;color:#0369a1;font-weight:700;">Bentuk (bisa &gt;1):</span>
-                ${g.morphs.map(m => {
-                  const mOn = selMorphs.includes(m);
-                  return `<span class="mh-chip morph ${mOn?'on':''}" data-ugm="${g.key}" data-umv="${m}" style="margin:0;padding:2px 7px;">${m}</span>`;
-                }).join('')}
-              </div>
-            ` : '';
-            const noteRowHtml = showNoteInp ? `
-              <div class="mh-gram-sub">
-                <span style="font-size:10.5px;color:#0f766e;font-weight:700;">Ket.:</span>
-                <input type="text" style="flex:1;min-width:120px;padding:3px 7px;font-size:11px;" placeholder="Keterangan ${g.label} (opsional)..." value="${escAttr(gramUrineNote[g.key]||'')}" data-ugn="${g.key}">
-              </div>
-            ` : '';
-            return `
-              <div class="mh-gram-row ${isPos ? 'is-pos' : ''}">
-                <div class="mh-gram-main">
-                  <span class="mh-gram-lbl" title="${g.label}">${dispName}</span>
-                  <div class="mh-gram-seg">${segHtml}</div>
-                  <button type="button" class="mh-gnote-btn ${hasNote ? 'has' : ''}" data-ugn-tog="${g.key}" title="Tambah keterangan (Ket.)">+Ket</button>
-                </div>
-                ${morphHtml}
-                ${noteRowHtml}
-              </div>
-            `;
-          }).join('');
-
-          body.innerHTML = dateBar + presetBar + modeBar + `
-            <div class="mh-gram-box">
-              <div class="mh-gram-hdr is-urine">
-                <span>Gram Sampel Urine (Negatif / Positif 1+..4+)</span>
-                <button type="button" id="gr-urine-all-neg" style="background:rgba(255,255,255,0.2);border:1px solid rgba(255,255,255,0.35);color:#fff;border-radius:5px;padding:2px 7px;font-size:10.5px;font-weight:700;cursor:pointer;">Semua Negatif</button>
-              </div>
-              <div>${rowsHtml}</div>
-            </div>
-          `;
-
-          document.getElementById('gr-urine-all-neg').onclick = () => {
-            gramUrineState = {}; gramUrineMorph = {};
-            renderBody();
-            showToast('Semua parameter Gram Urine diset Negatif');
-          };
-          body.querySelectorAll('[data-ug]').forEach(btn => {
-            btn.onclick = () => {
-              gramUrineState[btn.dataset.ug] = btn.dataset.uv;
-              if (btn.dataset.uv === 'Negatif') delete gramUrineMorph[btn.dataset.ug];
-              renderBody();
-            };
-          });
-          body.querySelectorAll('[data-ugm]').forEach(ch => {
-            ch.onclick = () => { toggleMorphItem(gramUrineMorph, ch.dataset.ugm, ch.dataset.umv); renderBody(); };
-          });
-          body.querySelectorAll('[data-ugn-tog]').forEach(btn => {
-            btn.onclick = () => {
-              const k = btn.dataset.ugnTog;
-              gramUrineNoteOpen[k] = !gramUrineNoteOpen[k];
-              renderBody();
-              if (gramUrineNoteOpen[k]) {
-                const inp = body.querySelector(`[data-ugn="${k}"]`);
-                if (inp) inp.focus();
-              }
-            };
-          });
-          body.querySelectorAll('[data-ugn]').forEach(inp => {
-            inp.oninput = () => { gramUrineNote[inp.dataset.ugn] = inp.value; refreshPreview(); };
-          });
-        } else {
-          const rowsHtml = GRAM_ITEMS.map(g => {
-            const curVal = gramState[g.key] || 'Negatif';
-            const isPos = curVal !== 'Negatif';
-            const hasNote = Boolean((gramNote[g.key] || '').trim());
-            const showNoteInp = gramNoteOpen[g.key] || hasNote;
-            const dispName = (isNarrow && g.shortLabel) ? g.shortLabel : g.label;
-            const segHtml = g.opts.map((fullOpt, idx) => {
-              const active = curVal === fullOpt;
-              const btnCls = idx === 0 ? 'is-neg' : 'is-pos-btn';
-              return `<button type="button" class="mh-gbtn ${btnCls} ${active ? 'on' : ''}" data-g="${g.key}" data-v="${fullOpt}" title="${fullOpt}">${GRAM_SHORT_BTNS[idx]}</button>`;
-            }).join('');
-            const selMorphs = g.morphs ? getMorphList(gramMorph, g.key) : [];
-            const morphHtml = (g.morphs && isPos) ? `
-              <div class="mh-gram-sub">
-                <span style="font-size:10.5px;color:#0369a1;font-weight:700;">Bentuk (bisa &gt;1):</span>
-                ${g.morphs.map(m => {
-                  const mOn = selMorphs.includes(m);
-                  return `<span class="mh-chip morph ${mOn?'on':''}" data-gm="${g.key}" data-mv="${m}" style="margin:0;padding:2px 7px;">${m}</span>`;
-                }).join('')}
-              </div>
-            ` : '';
-            const noteRowHtml = showNoteInp ? `
-              <div class="mh-gram-sub">
-                <span style="font-size:10.5px;color:#0f766e;font-weight:700;">Ket.:</span>
-                <input type="text" style="flex:1;min-width:120px;padding:3px 7px;font-size:11px;" placeholder="Keterangan ${g.label} (opsional)..." value="${escAttr(gramNote[g.key]||'')}" data-gn="${g.key}">
-              </div>
-            ` : '';
-            return `
-              <div class="mh-gram-row ${isPos ? 'is-pos' : ''}">
-                <div class="mh-gram-main">
-                  <span class="mh-gram-lbl" title="${g.label}">${dispName}</span>
-                  <div class="mh-gram-seg">${segHtml}</div>
-                  <button type="button" class="mh-gnote-btn ${hasNote ? 'has' : ''}" data-gn-tog="${g.key}" title="Tambah keterangan (Ket.)">+Ket</button>
-                </div>
-                ${morphHtml}
-                ${noteRowHtml}
-              </div>
-            `;
-          }).join('');
-
-          body.innerHTML = dateBar + presetBar + modeBar + `
-            <div class="mh-gram-box">
-              <div class="mh-gram-hdr">
-                <span>Parameter Gram (Klik Neg / 1+..4+)</span>
-                <button type="button" id="gr-all-neg" style="background:rgba(255,255,255,0.2);border:1px solid rgba(255,255,255,0.35);color:#fff;border-radius:5px;padding:2px 7px;font-size:10.5px;font-weight:700;cursor:pointer;">Semua Negatif</button>
-              </div>
-              <div>${rowsHtml}</div>
-            </div>
-          `;
-
-          document.getElementById('gr-all-neg').onclick = () => {
-            gramState = {}; gramMorph = {};
-            renderBody();
-            showToast('Semua parameter Gram diset Negatif');
-          };
-          body.querySelectorAll('[data-g]').forEach(btn => {
-            btn.onclick = () => {
-              gramState[btn.dataset.g] = btn.dataset.v;
-              if (btn.dataset.v === 'Negatif') delete gramMorph[btn.dataset.g];
-              renderBody();
-            };
-          });
-          body.querySelectorAll('[data-gm]').forEach(ch => {
-            ch.onclick = () => { toggleMorphItem(gramMorph, ch.dataset.gm, ch.dataset.mv); renderBody(); };
-          });
-          body.querySelectorAll('[data-gn-tog]').forEach(btn => {
-            btn.onclick = () => {
-              const k = btn.dataset.gnTog;
-              gramNoteOpen[k] = !gramNoteOpen[k];
-              renderBody();
-              if (gramNoteOpen[k]) {
-                const inp = body.querySelector(`[data-gn="${k}"]`);
-                if (inp) inp.focus();
-              }
-            };
-          });
-          body.querySelectorAll('[data-gn]').forEach(inp => {
-            inp.oninput = () => { gramNote[inp.dataset.gn] = inp.value; refreshPreview(); };
-          });
-        }
-
-        bindDateBoxEvents('gr', upd => {
-          if (upd.useDate !== undefined) gramUseDate = upd.useDate;
-          if (upd.dateISO !== undefined) gramDateISO = upd.dateISO;
-        });
-        bindPresetBarEvents('gram');
-
-        const btnGrUmum = document.getElementById('gr-mode-umum');
-        if (btnGrUmum) btnGrUmum.onclick = () => { gramMode = 'umum'; renderBody(); };
-        const btnGrUrine = document.getElementById('gr-mode-urine');
-        if (btnGrUrine) btnGrUrine.onclick = () => { gramMode = 'urine'; renderBody(); };
-        const btnGrVag = document.getElementById('gr-mode-vagina');
-        if (btnGrVag) btnGrVag.onclick = () => { gramMode = 'vagina'; renderBody(); };
-      }
-
-      if (activeTab === 'ast') {
-        const dateBar = renderDateBoxHtml('as', astUseDate, astDateISO);
-        const presetBar = renderPresetBarHtml('ast');
-        const modeSwitchBar = `
-          <div class="mh-mode-bar">
-            <button type="button" class="mh-mode-btn ${astMode==='single'?'active':''}" id="ast-mode-single">💊 AST Tunggal</button>
-            <button type="button" class="mh-mode-btn ${astMode==='mix'?'active':''}" id="ast-mode-mix">🧬 AST Campuran (2 Organisme)</button>
-          </div>
-        `;
-        const colChromHtml = `
-          <div class="mh-row" style="margin-bottom:6px;">
-            <strong style="color:#0f766e;font-size:11.5px;">Koloni:</strong>
-            <input type="text" id="ast-iso-txt" style="width:82px;font-weight:700;" placeholder="BAP K1" value="${escAttr(astIsolate)}">
-            <div style="flex:1;">
-              ${ISOLATE_CHIPS.map(ic => `<span class="mh-chip ${astIsolate===ic?'on':''}" data-iso="${ic}">${ic}</span>`).join('')}
-            </div>
-          </div>
-          <div class="mh-dual-grid">
-            <div id="ast-chrom-wrap" style="position:relative;">
-              <div style="font-size:11px;font-weight:700;color:#334155;margin-bottom:3px;display:flex;justify-content:space-between;align-items:center;">
-                <span>🎨 Warna CHROMagar Orientation:</span>
-              </div>
-              <div style="position:relative;display:flex;align-items:center;">
-                <input type="text" id="ast-chrom-txt" autocomplete="off" placeholder="Pilih / ketik warna Chrom..." value="${escAttr(astChrom)}" style="width:100%;padding:5px 46px 5px 8px;border:1.5px solid #99f6e4;border-radius:7px;background:#ffffff;font-size:11.5px;color:#0f172a;">
-                <button type="button" class="mh-clear-x" id="ast-chrom-clr" style="right:25px;display:${astChrom ? 'inline-block' : 'none'};" title="Hapus warna Chrom">✕</button>
-                <button type="button" id="ast-chrom-dd-btn" title="Daftar warna CHROMagar" style="position:absolute;right:4px;background:#f0fdfa;color:#0f766e;border:1px solid #99f6e4;border-radius:5px;width:19px;height:20px;font-size:10px;line-height:18px;text-align:center;cursor:pointer;padding:0;font-weight:700;">▾</button>
-              </div>
-              <div id="ast-chrom-dd" class="mh-chrom-dd" style="display:none;"></div>
-            </div>
-
-            <div id="ast-suspect-wrap" style="position:relative;">
-              <div style="font-size:11px;font-weight:700;color:#334155;margin-bottom:3px;display:flex;justify-content:space-between;align-items:center;">
-                <span>🦠 Suspek / Nama Bakteri (<i>Miring</i>):</span>
-              </div>
-              <div style="position:relative;display:flex;align-items:center;">
-                <input type="text" id="ast-suspect-txt" autocomplete="off" placeholder="Cari spesies / sp. / spp..." value="${escAttr(astSuspect)}" style="width:100%;padding:5px 46px 5px 8px;border:1.5px solid #93c5fd;border-radius:7px;background:#ffffff;font-size:11.5px;font-style:italic;color:#0f172a;">
-                <button type="button" class="mh-clear-x" id="ast-suspect-clr" style="right:25px;display:${astSuspect ? 'inline-block' : 'none'};" title="Hapus nama bakteri">✕</button>
-                <button type="button" id="ast-suspect-dd-btn" title="Daftar bakteri dicurigai" style="position:absolute;right:4px;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;border-radius:5px;width:19px;height:20px;font-size:10px;line-height:18px;text-align:center;cursor:pointer;padding:0;font-weight:700;">▾</button>
-              </div>
-              <div id="ast-suspect-dd" class="mh-chrom-dd" style="display:none;"></div>
-            </div>
-          </div>
-        `;
-
-        if (astMode === 'mix') {
-          const orgKeys = Object.keys(AST_DATA);
-          const { list1, list2, raw2Count } = getMixLists();
-          const st = ensureMixStore();
-          const q = (astSearch || '').trim().toLowerCase();
-          const filt1 = list1.map((it, idx) => ({ it, idx })).filter(({ it }) => {
-            if (!q) return true;
-            return (it.code && it.code.toLowerCase().includes(q)) || it.name.toLowerCase().includes(q);
-          });
-          const filt2 = list2.filter(({ it }) => {
-            if (!q) return true;
-            return (it.code && it.code.toLowerCase().includes(q)) || it.name.toLowerCase().includes(q);
-          });
-
-          const mixTopBar = `
-            <div class="mh-sec">
-              <div class="mh-row" style="margin-bottom:5px;">
-                <span style="background:#0f766e;color:#fff;font-size:10px;font-weight:700;padding:2px 6px;border-radius:4px;white-space:nowrap;">AST 1 (Utama)</span>
-                <select id="ast-mix-1" style="flex:1;min-width:130px;font-weight:700;">
-                  ${orgKeys.map(o => `<option value="${o}" ${astMixOrg1===o?'selected':''}>${o}</option>`).join('')}
-                </select>
-              </div>
-              <div class="mh-row" style="margin-bottom:6px;">
-                <span style="background:#0369a1;color:#fff;font-size:10px;font-weight:700;padding:2px 6px;border-radius:4px;white-space:nowrap;">AST 2 (Sisa)</span>
-                <select id="ast-mix-2" style="flex:1;min-width:130px;font-weight:700;">
-                  ${orgKeys.map(o => `<option value="${o}" ${astMixOrg2===o?'selected':''}>${o}</option>`).join('')}
-                </select>
-                <button type="button" class="mh-btn-sm" id="ast-mix-swap" style="background:#0369a1;" title="Tukar posisi AST 1 dan AST 2">⇄ Tukar</button>
-              </div>
-              ${colChromHtml}
-            </div>
-          `;
-
-          const rows1Html = filt1.length ? filt1.map(({ it, idx }) => {
-            const val = st.v1[idx] !== undefined ? st.v1[idx] : '';
-            return renderAstRowHtml(it, idx, val, 'v1');
-          }).join('') : `<div style="padding:10px;text-align:center;color:#64748b;font-size:11.5px;">Tidak ada kecocokan di AST 1.</div>`;
-
-          const rows2Html = list2.length === 0 ? `<div style="padding:10px;text-align:center;color:#64748b;font-size:11.5px;">Semua antibiotik <strong>${astMixOrg2}</strong> sudah tercakup di <strong>${astMixOrg1}</strong>.</div>` : (filt2.length ? filt2.map(({ it, origIdx }) => {
-            const val = st.v2[origIdx] !== undefined ? st.v2[origIdx] : '';
-            return renderAstRowHtml(it, origIdx, val, 'v2');
-          }).join('') : `<div style="padding:10px;text-align:center;color:#64748b;font-size:11.5px;">Tidak ada kecocokan di sisa AST 2.</div>`);
-
-          body.innerHTML = dateBar + presetBar + modeSwitchBar + mixTopBar + `
-            <div class="mh-search-wrap">
-              <input type="text" id="ast-search" placeholder="🔍 Cari kode atau nama di AST 1 & AST 2..." value="${escAttr(astSearch)}">
-              ${astSearch ? `<button type="button" class="mh-clear-x" id="ast-search-clr" title="Hapus pencarian">✕</button>` : ''}
-            </div>
-            <div style="border:1px solid #cbd5e1;border-radius:9px;overflow:hidden;">
-              <div class="mh-ast-hdr-grid" style="background:linear-gradient(90deg, #0f766e, #0d9488);color:#fff;padding:6px 8px;font-weight:700;font-size:11px;">
-                <div>Antibiotik <span style="font-weight:400;opacity:0.9;">(Enter = bawah)</span></div>
-                <div style="text-align:center;">Zona</div>
-                <div style="text-align:center;">Hasil</div>
-              </div>
-              <div class="mh-mix-banner-1">
-                <span>1️⃣ AST 1 (Utama): ${astMixOrg1}</span>
-                <span>Semua (${list1.length})</span>
-              </div>
-              <div>${rows1Html}</div>
-              <div class="mh-mix-banner-2">
-                <span>2️⃣ AST 2 (Sisa): ${astMixOrg2}</span>
-                <span>Sisa ${list2.length}/${raw2Count}</span>
-              </div>
-              <div>${rows2Html}</div>
-            </div>
-          `;
-
-          document.getElementById('ast-mix-1').onchange = e => { astMixOrg1 = e.target.value; renderBody(); };
-          document.getElementById('ast-mix-2').onchange = e => { astMixOrg2 = e.target.value; renderBody(); };
-          document.getElementById('ast-mix-swap').onclick = () => {
-            const tmp = astMixOrg1;
-            astMixOrg1 = astMixOrg2;
-            astMixOrg2 = tmp;
-            renderBody();
-            showToast('⇄ Posisi AST 1 & AST 2 ditukar');
-          };
-        } else {
-          if (!astValues[astOrg]) astValues[astOrg] = {};
-          const list = AST_DATA[astOrg] || [];
-          const q = (astSearch || '').trim().toLowerCase();
-          const orgBar = `
-            <div class="mh-sec">
-              <div class="mh-row" style="margin-bottom:${astEditMode ? '0' : '6px'};">
-                <strong style="color:#0f766e;">Organisme:</strong>
-                <select id="ast-org" style="flex:1;min-width:130px;font-weight:700;">
-                  ${Object.keys(AST_DATA).map(o => `<option value="${o}" ${astOrg===o?'selected':''}>${o}</option>`).join('')}
-                </select>
-                <button type="button" id="ast-toggle-edit" class="mh-btn-edit-mode ${astEditMode ? 'on' : ''}">
-                  ${astEditMode ? '✅ Selesai' : '⚙️ Edit Range'}
-                </button>
-              </div>
-              ${astEditMode ? '' : colChromHtml}
-            </div>
-          `;
-
-          if (astEditMode) {
-            const editRows = list.map((it, idx) => {
-              if (it.type === 'toggle') {
-                return `
-                  <div class="mh-edit-row">
-                    <input type="text" class="mh-rng-inp" style="width:100%;" value="${escAttr(it.code||'')}" data-ed="${idx}:code">
-                    <input type="text" style="width:100%;font-size:11.5px;" value="${escAttr(it.name||'')}" data-ed="${idx}:name">
-                    <div style="grid-column: span 3; text-align:center; font-size:10.5px; color:#64748b; background:#f1f5f9; padding:3px; border-radius:4px;">Kualitatif (${(it.opts||[]).join('/')})</div>
-                    <button type="button" class="mh-btn-del" data-ed-del="${idx}" title="Hapus baris">✕</button>
-                  </div>
-                `;
-              }
-              const interTxt = getInterRangeText(it);
-              return `
-                <div class="mh-edit-row">
-                  <input type="text" class="mh-rng-inp" style="width:100%;" value="${escAttr(it.code||'')}" data-ed="${idx}:code" placeholder="Kode">
-                  <input type="text" style="width:100%;font-size:11.5px;" value="${escAttr(it.name||'')}" data-ed="${idx}:name" placeholder="Nama Antibiotik">
-                  <input type="text" inputmode="numeric" class="mh-rng-inp" style="width:100%;" value="${it.s}" data-ed="${idx}:s" title="Batas Sensitif (≥ mm)">
-                  <input type="text" inputmode="numeric" class="mh-rng-inp" style="width:100%;" value="${it.r}" data-ed="${idx}:r" title="Batas Resisten (≤ mm)">
-                  <div id="ed-int-${idx}" style="text-align:center;font-size:10.5px;font-weight:700;color:#854d0e;background:#fef9c3;border-radius:4px;padding:3px 2px;">${interTxt}</div>
-                  <button type="button" class="mh-btn-del" data-ed-del="${idx}" title="Hapus antibiotik">✕</button>
-                </div>
-              `;
-            }).join('');
-
-            body.innerHTML = modeSwitchBar + orgBar + `
-              <div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:6px 8px;margin-bottom:6px;font-size:11px;color:#92400e;">
-                💡 Ubah batas <strong>S ≥</strong> &amp; <strong>R ≤</strong> (mm). Rentang <strong>I</strong> otomatis dihitung &amp; tersimpan di browser.
-              </div>
-              <div style="border:1px solid #fcd34d;border-radius:8px;overflow:hidden;margin-bottom:7px;">
-                <div style="display:grid;grid-template-columns:48px 1fr 42px 42px 50px 24px;gap:4px;background:#d97706;color:#fff;padding:5px 6px;font-weight:700;font-size:11px;text-align:center;">
-                  <div>Kode</div><div style="text-align:left;">Antibiotik</div><div>S ≥</div><div>R ≤</div><div>I</div><div></div>
-                </div>
-                <div>${editRows}</div>
-              </div>
-              <div style="display:flex;gap:6px;justify-content:space-between;flex-wrap:wrap;">
-                <button type="button" class="mh-btn-sm" id="ed-add-abx">+ Tambah Antibiotik</button>
-                <button type="button" class="mh-btn-del" id="ed-reset-clsi" style="padding:4px 8px;">🔄 Reset CLSI 2026</button>
-              </div>
-            `;
-
-            document.getElementById('ast-org').onchange = e => { astOrg = e.target.value; renderBody(); };
-            document.getElementById('ast-toggle-edit').onclick = () => { astEditMode = false; renderBody(); };
-
-            body.querySelectorAll('[data-ed]').forEach(inp => {
-              inp.oninput = () => {
-                const [idxStr, field] = inp.dataset.ed.split(':');
-                const idx = Number(idxStr);
-                if (field === 's' || field === 'r') {
-                  const clean = inp.value.replace(/[^0-9]/g, '').slice(0, 2);
-                  inp.value = clean;
-                  AST_DATA[astOrg][idx][field] = clean === '' ? 0 : Number(clean);
-                  const intEl = document.getElementById(`ed-int-${idx}`);
-                  if (intEl) intEl.textContent = getInterRangeText(AST_DATA[astOrg][idx]);
-                } else {
-                  AST_DATA[astOrg][idx][field] = inp.value;
-                }
-                saveAstData();
-                refreshPreview();
-              };
-            });
-            body.querySelectorAll('[data-ed-del]').forEach(btn => {
-              btn.onclick = () => {
-                const idx = Number(btn.dataset.edDel);
-                AST_DATA[astOrg].splice(idx, 1);
-                delete astValues[astOrg];
-                saveAstData();
-                renderBody();
-                showToast('🗑️ Antibiotik dihapus');
-              };
-            });
-            document.getElementById('ed-add-abx').onclick = () => {
-              AST_DATA[astOrg].push({ code: 'NEW', name: 'Antibiotik Baru', s: 20, r: 15 });
-              saveAstData();
-              renderBody();
-              showToast('➕ Baris antibiotik ditambahkan');
-            };
-            document.getElementById('ed-reset-clsi').onclick = () => {
-              AST_DATA = cloneObj(DEFAULT_AST_DATA);
-              try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
-              renderBody();
-              showToast('🔄 Skala CLSI M100 2026 dikembalikan ke default');
-            };
-          } else {
-            const filtered = list.map((it, idx) => ({ it, idx })).filter(({ it }) => {
-              if (!q) return true;
-              return (it.code && it.code.toLowerCase().includes(q)) || it.name.toLowerCase().includes(q);
-            });
-            const rowsHtml = filtered.length ? filtered.map(({ it, idx }) => {
-              const val = astValues[astOrg][idx] !== undefined ? astValues[astOrg][idx] : '';
-              return renderAstRowHtml(it, idx, val, 's');
-            }).join('') : `<div style="padding:14px;text-align:center;color:#64748b;">Tidak ada antibiotik dengan kode/nama "<strong>${escAttr(astSearch)}</strong>".</div>`;
-
-            body.innerHTML = dateBar + presetBar + modeSwitchBar + orgBar + `
-              <div class="mh-search-wrap">
-                <input type="text" id="ast-search" placeholder="🔍 Cari kode (AMC, CIP, MEM...) atau nama..." value="${escAttr(astSearch)}">
-                ${astSearch ? `<button type="button" class="mh-clear-x" id="ast-search-clr" title="Hapus pencarian">✕</button>` : ''}
-              </div>
-              <div style="border:1px solid #cbd5e1;border-radius:9px;overflow:hidden;">
-                <div class="mh-ast-hdr-grid" style="background:linear-gradient(90deg, #0f766e, #0d9488);color:#fff;padding:6px 8px;font-weight:700;font-size:11px;">
-                  <div>Antibiotik <span style="font-weight:400;opacity:0.9;">(Enter = bawah)</span></div>
-                  <div style="text-align:center;">Zona</div>
-                  <div style="text-align:center;">Hasil</div>
-                </div>
-                <div id="ast-list-box">${rowsHtml}</div>
-              </div>
-            `;
-
-            document.getElementById('ast-org').onchange = e => { astOrg = e.target.value; astSearch = ''; renderBody(); };
-            document.getElementById('ast-toggle-edit').onclick = () => { astEditMode = true; renderBody(); };
-          }
-        }
-
-        bindDateBoxEvents('as', upd => {
-          if (upd.useDate !== undefined) astUseDate = upd.useDate;
-          if (upd.dateISO !== undefined) astDateISO = upd.dateISO;
-        });
-        bindPresetBarEvents('ast');
-
-        const btnSingle = document.getElementById('ast-mode-single');
-        if (btnSingle) btnSingle.onclick = () => { astMode = 'single'; renderBody(); };
-        const btnMix = document.getElementById('ast-mode-mix');
-        if (btnMix) btnMix.onclick = () => { astMode = 'mix'; astEditMode = false; renderBody(); };
-
-        const isoInp = document.getElementById('ast-iso-txt');
-        if (isoInp) {
-          isoInp.oninput = e => {
-            astIsolate = e.target.value;
-            body.querySelectorAll('[data-iso]').forEach(ch => {
-              ch.classList.toggle('on', ch.dataset.iso === astIsolate);
-            });
-            refreshPreview();
-          };
-        }
-        body.querySelectorAll('[data-iso]').forEach(ch => {
-          ch.onclick = () => {
-            astIsolate = (astIsolate === ch.dataset.iso) ? '' : ch.dataset.iso;
-            renderBody();
-          };
-        });
-
-        const chromInp = document.getElementById('ast-chrom-txt');
-        const chromDd = document.getElementById('ast-chrom-dd');
-        const chromDdBtn = document.getElementById('ast-chrom-dd-btn');
-        const chromClr = document.getElementById('ast-chrom-clr');
-
-        function getFilteredChromList() {
-          if (!chromFilterActive) return CHROM_COLOR_OPTS;
-          const tokens = (astChrom || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
-          if (!tokens.length) return CHROM_COLOR_OPTS;
-          return CHROM_COLOR_OPTS.filter(c => {
-            const hay = (c.val + ' ' + (c.hint || '')).toLowerCase();
-            return tokens.every(tok => hay.includes(tok));
-          });
-        }
-
-        function renderChromDropdown() {
-          if (!chromDd) return;
-          if (!chromDdOpen) { chromDd.style.display = 'none'; return; }
-          const items = getFilteredChromList();
-          if (chromHiIdx >= items.length) chromHiIdx = items.length - 1;
-          const trimmed = (astChrom || '').trim();
-          const exactMatch = CHROM_COLOR_OPTS.some(c => c.val.toLowerCase() === trimmed.toLowerCase());
-          let html = '';
-          if (items.length) {
-            html += items.map((c, idx) => {
-              const isSel = astChrom === c.val;
-              const isHi = idx === chromHiIdx;
-              const hintHtml = c.hint ? `<span class="mh-chrom-hint">${escHtml(c.hint)}</span>` : '';
-              return `<div class="mh-chrom-opt ${isSel ? 'sel' : ''} ${isHi ? 'hi' : ''}" data-chrom-opt="${escAttr(c.val)}"><span>${escHtml(c.val)}</span>${isSel ? '<span style="font-size:11px;">✓</span>' : hintHtml}</div>`;
-            }).join('');
-          } else {
-            html += `<div style="padding:8px 9px;font-size:11px;color:#64748b;">Tidak ada di daftar preset untuk "<strong>${escHtml(trimmed)}</strong>".</div>`;
-          }
-          if (trimmed && !exactMatch) {
-            html += `<div class="mh-chrom-man" data-chrom-manual="1">✍️ Gunakan warna manual: "${escHtml(trimmed)}"</div>`;
-          }
-          chromDd.innerHTML = html;
-          chromDd.style.display = 'block';
-          chromDd.querySelectorAll('[data-chrom-opt]').forEach(optEl => {
-            optEl.onmousedown = e => {
-              e.preventDefault();
-              astChrom = optEl.dataset.chromOpt;
-              chromDdOpen = false;
-              chromFilterActive = false;
-              chromHiIdx = -1;
-              if (chromInp) chromInp.value = astChrom;
-              if (chromClr) chromClr.style.display = astChrom ? 'inline-block' : 'none';
-              renderChromDropdown();
-              refreshPreview();
-            };
-          });
-          const manEl = chromDd.querySelector('[data-chrom-manual]');
-          if (manEl) {
-            manEl.onmousedown = e => {
-              e.preventDefault();
-              chromDdOpen = false;
-              chromFilterActive = false;
-              chromHiIdx = -1;
-              renderChromDropdown();
-              refreshPreview();
-            };
-          }
-        }
-
-        if (chromInp) {
-          chromInp.onfocus = () => {
-            suspectDdOpen = false;
-            if (suspectDd) suspectDd.style.display = 'none';
-            chromDdOpen = true;
-            chromFilterActive = false;
-            chromHiIdx = CHROM_COLOR_OPTS.findIndex(c => c.val === astChrom);
-            renderChromDropdown();
-          };
-          chromInp.onclick = () => {
-            if (!chromDdOpen) { chromDdOpen = true; chromFilterActive = false; renderChromDropdown(); }
-          };
-          chromInp.oninput = e => {
-            astChrom = e.target.value;
-            chromDdOpen = true;
-            chromFilterActive = true;
-            chromHiIdx = 0;
-            if (chromClr) chromClr.style.display = astChrom ? 'inline-block' : 'none';
-            renderChromDropdown();
-            refreshPreview();
-          };
-          chromInp.onkeydown = e => {
-            const items = getFilteredChromList();
-            if (e.key === 'ArrowDown') {
-              e.preventDefault();
-              if (!chromDdOpen) { chromDdOpen = true; chromHiIdx = 0; }
-              else if (items.length) { chromHiIdx = (chromHiIdx + 1) % items.length; }
-              renderChromDropdown();
-              const hiEl = chromDd && chromDd.querySelector('.mh-chrom-opt.hi');
-              if (hiEl) hiEl.scrollIntoView({ block: 'nearest' });
-            } else if (e.key === 'ArrowUp') {
-              e.preventDefault();
-              if (chromDdOpen && items.length) {
-                chromHiIdx = (chromHiIdx - 1 + items.length) % items.length;
-                renderChromDropdown();
-                const hiEl = chromDd && chromDd.querySelector('.mh-chrom-opt.hi');
-                if (hiEl) hiEl.scrollIntoView({ block: 'nearest' });
-              }
-            } else if (e.key === 'Enter') {
-              e.preventDefault();
-              if (chromDdOpen && chromHiIdx >= 0 && items[chromHiIdx]) {
-                astChrom = items[chromHiIdx].val;
-                chromInp.value = astChrom;
-                if (chromClr) chromClr.style.display = 'inline-block';
-              }
-              chromDdOpen = false;
-              chromFilterActive = false;
-              chromHiIdx = -1;
-              renderChromDropdown();
-              refreshPreview();
-            } else if (e.key === 'Escape') {
-              if (chromDdOpen) {
-                e.preventDefault();
-                chromDdOpen = false;
-                chromFilterActive = false;
-                renderChromDropdown();
-              }
-            }
-          };
-        }
-
-        if (chromDdBtn) {
-          chromDdBtn.onmousedown = e => {
-            e.preventDefault();
-            suspectDdOpen = false;
-            if (suspectDd) suspectDd.style.display = 'none';
-            chromDdOpen = !chromDdOpen;
-            chromFilterActive = false;
-            chromHiIdx = CHROM_COLOR_OPTS.findIndex(c => c.val === astChrom);
-            renderChromDropdown();
-            if (chromDdOpen && chromInp) chromInp.focus();
-          };
-        }
-
-        if (chromClr) {
-          chromClr.onclick = () => {
-            astChrom = '';
-            chromFilterActive = false;
-            chromHiIdx = -1;
-            if (chromInp) { chromInp.value = ''; chromInp.focus(); }
-            chromClr.style.display = 'none';
-            chromDdOpen = true;
-            renderChromDropdown();
-            refreshPreview();
-          };
-        }
-
-        const suspectInp = document.getElementById('ast-suspect-txt');
-        const suspectDd = document.getElementById('ast-suspect-dd');
-        const suspectDdBtn = document.getElementById('ast-suspect-dd-btn');
-        const suspectClr = document.getElementById('ast-suspect-clr');
-
-        function getColorSuggestedTaxa() {
-          const cTrim = (astChrom || '').trim().toLowerCase();
-          if (!cTrim) return [];
-          const found = CHROM_COLOR_OPTS.find(c => c.val.toLowerCase() === cTrim) ||
-                        CHROM_COLOR_OPTS.find(c => cTrim && c.val.toLowerCase().includes(cTrim));
-          return found && Array.isArray(found.suggest) ? found.suggest : [];
-        }
-
-        function getFilteredSuspectList() {
-          const suggested = getColorSuggestedTaxa();
-          const suggestedSet = new Set(suggested);
-          const remaining = SUSPECT_BACTERIA_OPTS.filter(b => !suggestedSet.has(b));
-          const ordered = [...suggested, ...remaining];
-          if (!suspectFilterActive) {
-            return { ordered, suggestedCount: suggested.length };
-          }
-          const tokens = (astSuspect || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
-          if (!tokens.length) {
-            return { ordered, suggestedCount: suggested.length };
-          }
-          const filtSug = suggested.filter(b => tokens.every(tok => b.toLowerCase().includes(tok)));
-          const filtRem = remaining.filter(b => tokens.every(tok => b.toLowerCase().includes(tok)));
-          return { ordered: [...filtSug, ...filtRem], suggestedCount: filtSug.length };
-        }
-
-        function renderSuspectDropdown() {
-          if (!suspectDd) return;
-          if (!suspectDdOpen) { suspectDd.style.display = 'none'; return; }
-          const { ordered, suggestedCount } = getFilteredSuspectList();
-          if (suspectHiIdx >= ordered.length) suspectHiIdx = ordered.length - 1;
-          const trimmed = (astSuspect || '').trim();
-          const exactMatch = SUSPECT_BACTERIA_OPTS.some(b => b.toLowerCase() === trimmed.toLowerCase());
-          let html = '';
-          if (ordered.length) {
-            ordered.forEach((bName, idx) => {
-              if (suggestedCount > 0 && idx === 0) {
-                html += `<div class="mh-dd-sec-lbl">⭐ Sesuai warna CHROMagar (${escHtml(astChrom)})</div>`;
-              } else if (suggestedCount > 0 && idx === suggestedCount) {
-                html += `<div class="mh-dd-sec-lbl" style="background:#f1f5f9;color:#475569;border-color:#e2e8f0;">🦠 Daftar Semua Bakteri / Jamur</div>`;
-              }
-              const isSel = astSuspect === bName;
-              const isHi = idx === suspectHiIdx;
-              html += `<div class="mh-chrom-opt ${isSel ? 'sel' : ''} ${isHi ? 'hi' : ''}" data-sus-opt="${escAttr(bName)}"><span>${formatTaxaHtml(bName)}</span>${isSel ? '<span style="font-size:11px;">✓</span>' : ''}</div>`;
-            });
-          } else {
-            html += `<div style="padding:8px 9px;font-size:11px;color:#64748b;">Tidak ada di daftar preset untuk "<strong>${escHtml(trimmed)}</strong>".</div>`;
-          }
-          if (trimmed && !exactMatch) {
-            html += `<div class="mh-chrom-man" data-sus-manual="1">✍️ Gunakan input manual: ${formatTaxaHtml(trimmed)}</div>`;
-          }
-          suspectDd.innerHTML = html;
-          suspectDd.style.display = 'block';
-          suspectDd.querySelectorAll('[data-sus-opt]').forEach(optEl => {
-            optEl.onmousedown = e => {
-              e.preventDefault();
-              astSuspect = optEl.dataset.susOpt;
-              suspectDdOpen = false;
-              suspectFilterActive = false;
-              suspectHiIdx = -1;
-              if (suspectInp) suspectInp.value = astSuspect;
-              if (suspectClr) suspectClr.style.display = astSuspect ? 'inline-block' : 'none';
-              renderSuspectDropdown();
-              refreshPreview();
-            };
-          });
-          const manEl = suspectDd.querySelector('[data-sus-manual]');
-          if (manEl) {
-            manEl.onmousedown = e => {
-              e.preventDefault();
-              suspectDdOpen = false;
-              suspectFilterActive = false;
-              suspectHiIdx = -1;
-              renderSuspectDropdown();
-              refreshPreview();
-            };
-          }
-        }
-
-        if (suspectInp) {
-          suspectInp.onfocus = () => {
-            chromDdOpen = false;
-            if (chromDd) chromDd.style.display = 'none';
-            suspectDdOpen = true;
-            suspectFilterActive = false;
-            const { ordered } = getFilteredSuspectList();
-            suspectHiIdx = ordered.findIndex(b => b === astSuspect);
-            renderSuspectDropdown();
-          };
-          suspectInp.onclick = () => {
-            if (!suspectDdOpen) { suspectDdOpen = true; suspectFilterActive = false; renderSuspectDropdown(); }
-          };
-          suspectInp.oninput = e => {
-            astSuspect = e.target.value;
-            suspectDdOpen = true;
-            suspectFilterActive = true;
-            suspectHiIdx = 0;
-            if (suspectClr) suspectClr.style.display = astSuspect ? 'inline-block' : 'none';
-            renderSuspectDropdown();
-            refreshPreview();
-          };
-          suspectInp.onkeydown = e => {
-            const { ordered } = getFilteredSuspectList();
-            if (e.key === 'ArrowDown') {
-              e.preventDefault();
-              if (!suspectDdOpen) { suspectDdOpen = true; suspectHiIdx = 0; }
-              else if (ordered.length) { suspectHiIdx = (suspectHiIdx + 1) % ordered.length; }
-              renderSuspectDropdown();
-              const hiEl = suspectDd && suspectDd.querySelector('.mh-chrom-opt.hi');
-              if (hiEl) hiEl.scrollIntoView({ block: 'nearest' });
-            } else if (e.key === 'ArrowUp') {
-              e.preventDefault();
-              if (suspectDdOpen && ordered.length) {
-                suspectHiIdx = (suspectHiIdx - 1 + ordered.length) % ordered.length;
-                renderSuspectDropdown();
-                const hiEl = suspectDd && suspectDd.querySelector('.mh-chrom-opt.hi');
-                if (hiEl) hiEl.scrollIntoView({ block: 'nearest' });
-              }
-            } else if (e.key === 'Enter') {
-              e.preventDefault();
-              if (suspectDdOpen && suspectHiIdx >= 0 && ordered[suspectHiIdx]) {
-                astSuspect = ordered[suspectHiIdx];
-                suspectInp.value = astSuspect;
-                if (suspectClr) suspectClr.style.display = 'inline-block';
-              }
-              suspectDdOpen = false;
-              suspectFilterActive = false;
-              suspectHiIdx = -1;
-              renderSuspectDropdown();
-              refreshPreview();
-            } else if (e.key === 'Escape') {
-              if (suspectDdOpen) {
-                e.preventDefault();
-                suspectDdOpen = false;
-                suspectFilterActive = false;
-                renderSuspectDropdown();
-              }
-            }
-          };
-        }
-
-        if (suspectDdBtn) {
-          suspectDdBtn.onmousedown = e => {
-            e.preventDefault();
-            chromDdOpen = false;
-            if (chromDd) chromDd.style.display = 'none';
-            suspectDdOpen = !suspectDdOpen;
-            suspectFilterActive = false;
-            const { ordered } = getFilteredSuspectList();
-            suspectHiIdx = ordered.findIndex(b => b === astSuspect);
-            renderSuspectDropdown();
-            if (suspectDdOpen && suspectInp) suspectInp.focus();
-          };
-        }
-
-        if (suspectClr) {
-          suspectClr.onclick = () => {
-            astSuspect = '';
-            suspectFilterActive = false;
-            suspectHiIdx = -1;
-            if (suspectInp) { suspectInp.value = ''; suspectInp.focus(); }
-            suspectClr.style.display = 'none';
-            suspectDdOpen = true;
-            renderSuspectDropdown();
-            refreshPreview();
-          };
-        }
-
-        const searchInp = document.getElementById('ast-search');
-        if (searchInp) {
-          searchInp.oninput = e => {
-            const pos = e.target.selectionStart;
-            astSearch = e.target.value;
-            renderBody();
-            const ni = document.getElementById('ast-search');
-            if (ni) { ni.focus(); ni.setSelectionRange(pos, pos); }
-          };
-          searchInp.onkeydown = e => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              const firstInp = body.querySelector('[data-ast-inp="1"]');
-              if (firstInp) { firstInp.focus(); if (firstInp.select) firstInp.select(); }
-            }
-          };
-        }
-
-        const searchClr = document.getElementById('ast-search-clr');
-        if (searchClr) {
-          searchClr.onclick = () => {
-            astSearch = '';
-            renderBody();
-            const ni = document.getElementById('ast-search');
-            if (ni) ni.focus();
-          };
-        }
-
-        body.querySelectorAll('[data-ast]').forEach(inp => {
-          const handler = () => {
-            const idx = Number(inp.dataset.ast);
-            const slot = inp.dataset.astSlot || 's';
-            if (inp.tagName === 'INPUT') {
-              const clean = inp.value.replace(/[^0-9]/g, '').slice(0, 2);
-              if (inp.value !== clean) inp.value = clean;
-            }
-            let itemObj = null;
-            if (slot === 'v1' || slot === 'v2') {
-              const st = ensureMixStore();
-              st[slot][idx] = inp.value;
-              itemObj = (slot === 'v1' ? AST_DATA[astMixOrg1] : AST_DATA[astMixOrg2])[idx];
-            } else {
-              astValues[astOrg][idx] = inp.value;
-              itemObj = (AST_DATA[astOrg] || [])[idx];
-            }
-            const badge = document.getElementById(`ast-b-${slot}-${idx}`);
-            if (badge && itemObj) {
-              const res = evalAST(itemObj, inp.value);
-              badge.textContent = res || 'Kosong';
-              badge.className = 'mh-badge ' + (!res ? 'b-e' : (res === 'Indeterminate' ? 'b-i' : (isResistantResult(res) ? 'b-r' : 'b-s')));
-            }
-            refreshPreview();
-          };
-          inp.oninput = handler;
-          inp.onchange = handler;
-          inp.onkeydown = e => {
-            if (e.key === 'Enter' || e.key === 'ArrowDown') {
-              e.preventDefault();
-              const allInputs = Array.from(body.querySelectorAll('[data-ast-inp="1"]'));
-              const cur = allInputs.indexOf(inp);
-              if (cur >= 0 && cur + 1 < allInputs.length) {
-                const nxt = allInputs[cur + 1];
-                nxt.focus();
-                if (nxt.select) nxt.select();
-                nxt.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-              } else if (cur === allInputs.length - 1) {
-                const cp = document.getElementById('mh-copy');
-                if (cp) cp.focus();
-                showToast('✅ Sudah sampai antibiotik terakhir');
-              }
-            } else if (e.key === 'ArrowUp') {
-              e.preventDefault();
-              const allInputs = Array.from(body.querySelectorAll('[data-ast-inp="1"]'));
-              const cur = allInputs.indexOf(inp);
-              if (cur > 0) {
-                const prv = allInputs[cur - 1];
-                prv.focus();
-                if (prv.select) prv.select();
-                prv.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-              }
-            }
-          };
-        });
-      }
-
-      refreshPreview();
-    }
-
-    wrap.querySelectorAll('.mh-tab').forEach(tab => {
-      tab.onclick = () => {
-        wrap.querySelectorAll('.mh-tab').forEach(t => t.classList.remove('active'));
-        tab.classList.add('active');
-        activeTab = tab.dataset.tab;
-        renderBody();
-      };
-    });
-
-    renderBody();
-  }
-
-  document.getElementById('mh-reopen-btn').onclick = () => {
-    document.getElementById('mh-reopen-wrap').style.display = 'none';
-    initMikroHelper();
-  };
-
-  initMikroHelper();
-  </script>
-</body>
-</html>
+          const dd =
