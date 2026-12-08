@@ -850,6 +850,7 @@
     let astChrom = '';
     let astSuspect = '';
     let astShowResistanceTag = false;
+    let astQuickMode = true;
     let chromDdOpen = false;
     let chromFilterActive = false;
     let chromHiIdx = -1;
@@ -1864,6 +1865,99 @@
       }
     }
 
+    function getAstRowsForValidation() {
+      const rows = [];
+      const add = (org, list, values) => (list || []).forEach((it, idx) => {
+        const raw = values ? values[idx] : '';
+        const value = raw === undefined || raw === null ? '' : String(raw).trim();
+        rows.push({ org, item: it, value, result: value ? evalAST(it, value) : '' });
+      });
+      if (astMode === 'mix') {
+        const { list1, list2 } = getMixLists();
+        const st = ensureMixStore();
+        add(astMixOrg1, list1, st.v1);
+        list2.forEach(({ it, origIdx }) => {
+          const value = st.v2[origIdx] === undefined ? '' : String(st.v2[origIdx]).trim();
+          rows.push({ org: astMixOrg2, item: it, value, result: value ? evalAST(it, value) : '' });
+        });
+      } else add(astOrg, AST_DATA[astOrg] || [], astValues[astOrg] || {});
+      return rows;
+    }
+
+    function getAstValidationSummary() {
+      const rows = getAstRowsForValidation();
+      const empty = rows.filter(x => !x.value).length;
+      const invalid = rows.filter(x => {
+        if (!x.value) return false;
+        if (x.item.type === 'toggle') return !(x.item.opts || []).includes(x.value);
+        return !/^\d{1,2}$/.test(x.value) || Number(x.value) > 99;
+      }).length;
+      const review = rows.filter(x => x.value && x.result === 'Indeterminate').length;
+      const filled = rows.length - empty - invalid;
+      return { total: rows.length, filled, empty, invalid, review };
+    }
+
+    function updateAstQuickStatus() {
+      const el = document.getElementById('ast-quick-status');
+      if (!el || activeTab !== 'ast') return;
+      const v = getAstValidationSummary();
+      const parts = [`Terisi ${v.filled}/${v.total}`, `Kosong ${v.empty}`];
+      if (v.invalid) parts.push(`Tidak valid ${v.invalid}`);
+      if (v.review) parts.push(`Perlu tinjau ${v.review}`);
+      el.textContent = parts.join('  ·  ');
+      el.style.color = (v.invalid || v.review) ? '#b45309' : (v.empty ? '#475569' : '#047857');
+      el.title = 'Validasi kelengkapan input. Kolom kosong bukan otomatis dianggap sensitif atau resisten.';
+    }
+
+    function buildAstTsv() {
+      const rows = getAstRowsForValidation();
+      const out = [['Organisme', 'Kode', 'Antibiotik/Uji', 'Nilai input', 'Interpretasi']];
+      rows.forEach(x => out.push([x.org, x.item.code || '', x.item.name || '', x.value, x.result || 'Belum diisi']));
+      return out.map(row => row.map(v => String(v == null ? '' : v).replace(/[\t\r\n]+/g, ' ')).join('\t')).join('\n');
+    }
+
+    function downloadJsonFile(filename, data) {
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function createFullBackup() {
+      return {
+        app: 'MikroLab Helper', version: 2, createdAt: new Date().toISOString(),
+        AST_DATA: cloneObj(AST_DATA), PRESETS: cloneObj(PRESETS),
+        kultur: { kulturDateISO, kulturUseDate, kulturState: cloneObj(kulturState), kulturEmptyStatus: cloneObj(kulturEmptyStatus), sdaList: cloneObj(sdaList) },
+        gram: { gramDateISO, gramUseDate, gramMode, gramState: cloneObj(gramState), gramMorph: cloneObj(gramMorph), gramNote: cloneObj(gramNote), gramUrineState: cloneObj(gramUrineState), gramUrineMorph: cloneObj(gramUrineMorph), gramUrineNote: cloneObj(gramUrineNote), gramVagState: cloneObj(gramVagState), gramVagMorph: cloneObj(gramVagMorph), gramVagNote: cloneObj(gramVagNote), nugentState: cloneObj(nugentState), nugentDisplay },
+        ast: { astDateISO, astUseDate, astMode, astOrg, astMixOrg1, astMixOrg2, astIsolate, astChrom, astSuspect, astShowResistanceTag, astValues: cloneObj(astValues), astMixValues: cloneObj(astMixValues) }
+      };
+    }
+
+    function restoreFullBackup(data) {
+      if (!data || data.app !== 'MikroLab Helper' || !data.AST_DATA || !data.PRESETS) throw new Error('Format backup tidak dikenali');
+      if (typeof data.AST_DATA !== 'object' || Array.isArray(data.AST_DATA) || typeof data.PRESETS !== 'object' || Array.isArray(data.PRESETS)) throw new Error('Struktur backup tidak valid');
+      const astEntries = Object.entries(data.AST_DATA);
+      if (!astEntries.length || !astEntries.every(([name, list]) => typeof name === 'string' && Array.isArray(list) && list.every(it => it && typeof it === 'object' && typeof it.name === 'string'))) throw new Error('Data tabel antibiotik pada backup tidak valid');
+      if (!['kultur', 'gram', 'ast'].every(tab => !data.PRESETS[tab] || (typeof data.PRESETS[tab] === 'object' && !Array.isArray(data.PRESETS[tab])))) throw new Error('Data template pada backup tidak valid');
+      AST_DATA = cloneObj(data.AST_DATA); PRESETS = cloneObj(data.PRESETS);
+      saveAstData(); savePresets();
+      const k = data.kultur || {};
+      kulturDateISO = k.kulturDateISO || getTodayISO(); kulturUseDate = k.kulturUseDate !== false;
+      kulturState = k.kulturState || { BAP: [], MC: [] }; kulturEmptyStatus = k.kulturEmptyStatus || { BAP: 'Belum ada pertumbuhan', MC: 'Belum ada pertumbuhan' }; sdaList = Array.isArray(k.sdaList) ? k.sdaList : [];
+      const g = data.gram || {};
+      gramDateISO = g.gramDateISO || getTodayISO(); gramUseDate = g.gramUseDate !== false; gramMode = g.gramMode || 'umum';
+      gramState = g.gramState || {}; gramMorph = g.gramMorph || {}; gramNote = g.gramNote || {}; gramUrineState = g.gramUrineState || {}; gramUrineMorph = g.gramUrineMorph || {}; gramUrineNote = g.gramUrineNote || {}; gramVagState = g.gramVagState || {}; gramVagMorph = g.gramVagMorph || {}; gramVagNote = g.gramVagNote || {}; nugentState = g.nugentState || { lacto: 0, mob: 0, gard: 0 }; nugentDisplay = g.nugentDisplay || 'off';
+      const a = data.ast || {};
+      astDateISO = a.astDateISO || getTodayISO(); astUseDate = a.astUseDate !== false; astMode = a.astMode === 'mix' ? 'mix' : 'single';
+      astOrg = AST_DATA[a.astOrg] ? a.astOrg : (Object.keys(AST_DATA)[0] || 'Gram Negatif');
+      astMixOrg1 = AST_DATA[a.astMixOrg1] ? a.astMixOrg1 : astMixOrg1; astMixOrg2 = AST_DATA[a.astMixOrg2] ? a.astMixOrg2 : astMixOrg2;
+      astIsolate = a.astIsolate || ''; astChrom = a.astChrom || ''; astSuspect = a.astSuspect || ''; astShowResistanceTag = Boolean(a.astShowResistanceTag);
+      astValues = a.astValues || {}; astMixValues = a.astMixValues || {};
+      activeTab = 'ast';
+      return true;
+    }
+
     function safeBlurInside(container) {
       try {
         const ae = document.activeElement;
@@ -2070,7 +2164,9 @@
         #${ID} .mh-nopt.on { background: #0284c7; color: #fff; border-color: #0369a1; box-shadow: 0 1px 3px rgba(2,132,199,0.28); }
         #${ID} .mh-ast-hdr-grid, #${ID} .mh-ast-row { display: grid; grid-template-columns: 1fr 70px 108px; gap: 6px; align-items: center; }
         #${ID}.mh-narrow .mh-ast-hdr-grid, #${ID}.mh-narrow .mh-ast-row { grid-template-columns: 1fr 52px 96px; gap: 4px; }
-        #${ID} .mh-ast-row { padding: 5px 8px; border-bottom: 1px solid #f1f5f9; border-left: 3px solid transparent; transition: background 0.12s, border-color 0.12s; }
+        #${ID} .mh-ast-row input, #${ID} .mh-ast-row select { min-height: 30px; }
+    #${ID} .mh-ast-row:focus-within { background: #ecfeff; outline: 2px solid #99f6e4; outline-offset: -2px; }
+    #${ID} .mh-ast-row { padding: 5px 8px; border-bottom: 1px solid #f1f5f9; border-left: 3px solid transparent; transition: background 0.12s, border-color 0.12s; }
         #${ID} .mh-ast-row:nth-child(even) { background: #f8fafc; }
         #${ID} .mh-ast-row:focus-within { background: #f0fdfa; border-left-color: #0d9488; }
         #${ID} .mh-edit-row { display: grid; grid-template-columns: 48px 1fr 42px 42px 50px 24px; gap: 4px; align-items: center; padding: 4px 6px; border-bottom: 1px solid #f1f5f9; background: #fff; }
@@ -2436,6 +2532,7 @@
         lc.textContent = lines ? `${lines} baris` : '';
       }
       updateAstSummaryBar();
+      updateAstQuickStatus();
     }
 
     function renderFooterActions() {
@@ -3209,6 +3306,31 @@
           </div>
         `;
 
+        const astTemplateOptions = Object.keys(PRESETS.ast || {}).map(k => `<option value="${escAttr(k)}">${escAttr(k)}</option>`).join('');
+        const astQuickToolsHtml = `
+          <div class="mh-sec" style="border:1px solid #99f6e4;background:#f0fdfa;padding:7px 8px;">
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:5px;">
+              <label style="display:flex;align-items:center;gap:4px;font-size:11px;font-weight:700;color:#0f766e;">
+                <input type="checkbox" id="ast-quick-mode" ${astQuickMode?'checked':''} style="accent-color:#0d9488;"> ⚡ Mode input cepat
+              </label>
+              <span style="font-size:10px;color:#64748b;">Enter / ↓: berikutnya · ↑: sebelumnya</span>
+              <span style="flex:1;"></span>
+              <select id="ast-quick-template" style="max-width:150px;padding:4px;font-size:10.5px;">
+                <option value="">Template tersimpan…</option>${astTemplateOptions}
+              </select>
+              <button type="button" class="mh-btn-sm" id="ast-quick-load" style="padding:4px 7px;">Muat</button>
+            </div>
+            <div id="ast-quick-status" style="font-size:10.5px;font-weight:700;color:#475569;">Validasi input akan tampil di sini</div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px;">
+              <button type="button" class="mh-btn-sm" id="ast-copy-tsv" style="background:#0369a1;">📋 Salin tabel AST</button>
+              <button type="button" class="mh-btn-sm" id="ast-backup-export" style="background:#475569;">⬇ Backup data kerja</button>
+              <button type="button" class="mh-btn-sm" id="ast-backup-import" style="background:#64748b;">⬆ Pulihkan backup</button>
+              <input type="file" id="ast-backup-file" accept=".json,application/json" style="display:none;">
+            </div>
+            <div style="font-size:9.5px;color:#64748b;margin-top:4px;">Detektor resistensi merupakan skrining bantu; verifikasi sesuai standar dan kebijakan laboratorium.</div>
+          </div>
+        `;
+
         if (astMode === 'mix') {
           const orgKeys = Object.keys(AST_DATA);
           const { list1, list2, raw2Count } = getMixLists();
@@ -3252,7 +3374,7 @@
             return renderAstRowHtml(it, origIdx, val, 'v2');
           }).join('') : `<div style="padding:10px;text-align:center;color:#64748b;font-size:11.5px;">Tidak ada kecocokan di sisa AST 2.</div>`);
 
-          body.innerHTML = dateBar + presetBar + modeSwitchBar + mixTopBar + `
+          body.innerHTML = dateBar + presetBar + modeSwitchBar + mixTopBar + astQuickToolsHtml + `
             <div class="mh-search-wrap">
               <input type="text" id="ast-search" placeholder="🔍 Cari kode atau nama di AST 1 & AST 2..." value="${escAttr(astSearch)}">
               ${astSearch ? `<button type="button" class="mh-clear-x" id="ast-search-clr" title="Hapus pencarian">✕</button>` : ''}
@@ -3397,7 +3519,7 @@
               return renderAstRowHtml(it, idx, val, 's');
             }).join('') : `<div style="padding:14px;text-align:center;color:#64748b;">Tidak ada antibiotik dengan kode/nama "<strong>${escAttr(astSearch)}</strong>".</div>`;
 
-            body.innerHTML = dateBar + presetBar + modeSwitchBar + orgBar + `
+            body.innerHTML = dateBar + presetBar + modeSwitchBar + orgBar + astQuickToolsHtml + `
               <div class="mh-search-wrap">
                 <input type="text" id="ast-search" placeholder="🔍 Cari kode (AMC, CIP, MEM...) atau nama..." value="${escAttr(astSearch)}">
                 ${astSearch ? `<button type="button" class="mh-clear-x" id="ast-search-clr" title="Hapus pencarian">✕</button>` : ''}
@@ -3428,6 +3550,46 @@
           refreshPreview();
         };
 
+        const quickModeEl = document.getElementById('ast-quick-mode');
+        if (quickModeEl) quickModeEl.onchange = e => {
+          astQuickMode = e.target.checked;
+          showToast(astQuickMode ? '⚡ Mode input cepat aktif' : 'Mode input cepat nonaktif');
+          if (astQuickMode) {
+            const first = body.querySelector('[data-ast-inp="1"]');
+            if (first) { first.focus(); if (first.select) first.select(); }
+          }
+        };
+        const quickTpl = document.getElementById('ast-quick-template');
+        const quickLoad = document.getElementById('ast-quick-load');
+        if (quickLoad) quickLoad.onclick = () => {
+          const code = quickTpl ? quickTpl.value : '';
+          const entry = code && PRESETS.ast ? PRESETS.ast[code] : null;
+          if (!entry) { showToast('Pilih template AST yang sudah disimpan pada bagian Kode', false); return; }
+          applyTabSnapshot('ast', entry.data); renderBody(); showToast(`Template ${code} dimuat`);
+        };
+        const copyTsv = document.getElementById('ast-copy-tsv');
+        if (copyTsv) copyTsv.onclick = () => {
+          copyTextSafe(buildAstTsv(), () => showToast('📋 Tabel AST tersalin (format tab untuk Excel/Sheets)'));
+        };
+        const backupExport = document.getElementById('ast-backup-export');
+        if (backupExport) backupExport.onclick = () => {
+          const stamp = new Date().toISOString().slice(0,10);
+          downloadJsonFile(`MikroLab-Helper-backup-${stamp}.json`, createFullBackup());
+          showToast('⬇ Backup berhasil disiapkan');
+        };
+        const backupImport = document.getElementById('ast-backup-import');
+        const backupFile = document.getElementById('ast-backup-file');
+        if (backupImport && backupFile) backupImport.onclick = () => backupFile.click();
+        if (backupFile) backupFile.onchange = async () => {
+          const file = backupFile.files && backupFile.files[0];
+          if (!file) return;
+          try {
+            const parsed = JSON.parse(await file.text());
+            if (!window.confirm('Pemulihan akan mengganti data kerja dan template yang sedang tersimpan. Lanjutkan?')) { backupFile.value = ''; return; }
+            restoreFullBackup(parsed); renderBody(); showToast('⬆ Backup berhasil dipulihkan');
+          } catch (err) { showToast(err.message || 'Gagal membaca file backup', false); }
+          backupFile.value = '';
+        };
 
         const btnSingle = document.getElementById('ast-mode-single');
         if (btnSingle) btnSingle.onclick = () => { astMode = 'single'; renderBody(); };
@@ -3860,7 +4022,7 @@
           inp.oninput = handler;
           inp.onchange = handler;
           inp.onkeydown = e => {
-            if (e.key === 'Enter' || e.key === 'ArrowDown') {
+            if ((e.key === 'Enter' || e.key === 'ArrowDown') && astQuickMode) {
               e.preventDefault();
               const allInputs = Array.from(body.querySelectorAll('[data-ast-inp="1"]'));
               const cur = allInputs.indexOf(inp);
@@ -3874,7 +4036,7 @@
                 if (cp) cp.focus();
                 showToast('✅ Sudah sampai antibiotik terakhir');
               }
-            } else if (e.key === 'ArrowUp') {
+            } else if (e.key === 'ArrowUp' && astQuickMode) {
               e.preventDefault();
               const allInputs = Array.from(body.querySelectorAll('[data-ast-inp="1"]'));
               const cur = allInputs.indexOf(inp);
